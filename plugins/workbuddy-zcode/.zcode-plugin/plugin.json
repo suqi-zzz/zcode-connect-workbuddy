@@ -1,0 +1,209 @@
+{
+  "name": "workbuddy-zcode",
+  "version": "1.6.1",
+  "description": "WorkBuddy 登录态接入 ZCode：模型 provider、生图、生视频、联网搜索、状态面板。",
+  "description_i18n": {
+    "en": "Use the local WorkBuddy login in ZCode: OpenAI-compatible model provider, image generation, video generation, web search and a status panel.",
+    "zh-CN": "用本机 WorkBuddy 登录态接入 ZCode：模型 provider、生图、生视频、联网搜索，附带状态面板。"
+  },
+  "author": {
+    "name": "苏柒"
+  },
+  "license": "MIT",
+  "skills": "./skills",
+  "commands": "./commands",
+  "mcpServers": {
+    "workbuddy": {
+      "type": "stdio",
+      "command": "D:\\Program Files\\ZCode\\ZCode.exe",
+      "args": [
+        "D:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs",
+        "__zcode-plugin-host",
+        "${ZCODE_PLUGIN_ROOT}/lib/index.mjs"
+      ],
+      "cwd": "${ZCODE_PROJECT_DIR}",
+      "env": {
+        "ELECTRON_RUN_AS_NODE": "1",
+        "ZCODE_PLUGIN_ROOT": "${ZCODE_PLUGIN_ROOT}",
+        "WORKBUDDY_EARLY_REFRESH": "${user_config.early_refresh}",
+        "WORKBUDDY_AUTO_CHECKIN": "${user_config.auto_checkin}",
+        "WORKBUDDY_GROWTH_REDEEM": "${user_config.growth_redeem}",
+        "WORKBUDDY_GROWTH_ACTIVITY": "${user_config.growth_activity}",
+        "WORKBUDDY_CREDIT_FLOOR": "${user_config.credit_floor}",
+        "WORKBUDDY_ACCOUNT_POOL": "${user_config.account_pool}",
+        "WORKBUDDY_SEARCH_AGENTIC": "${user_config.search_agentic}",
+        "WORKBUDDY_SEARCH_MAX_CHARS": "${user_config.search_max_chars}",
+        "WORKBUDDY_KEEP_PROMPT_LAST": "${user_config.keep_prompt_last}",
+        "WORKBUDDY_SESSION_TITLE": "${user_config.session_title}",
+        "WORKBUDDY_STABLE_CONVERSATION_ID": "${user_config.stable_conversation_id}",
+        "WORKBUDDY_CHANNEL_PERTURBATION": "${user_config.channel_perturbation}",
+        "WORKBUDDY_WIRE_PROFILE": "${user_config.wire_profile}",
+        "WORKBUDDY_CN_BASE": "${user_config.cn_base}",
+        "WORKBUDDY_DEVICE_TOKEN_FILE": "${user_config.device_token_file}",
+        "WORKBUDDY_IMAGE_TOOL_CN": "${user_config.image_tool_cn}",
+        "WORKBUDDY_IMAGE_TOOL_GLOBAL": "${user_config.image_tool_global}",
+        "WORKBUDDY_VIDEO_TOOL_CN": "${user_config.video_tool_cn}",
+        "WORKBUDDY_VIDEO_TOOL_GLOBAL": "${user_config.video_tool_global}",
+        "WORKBUDDY_CLI_BRIDGE": "${user_config.cli_bridge_enabled}",
+        "WORKBUDDY_DROP_ALL_THINKING": "${user_config.drop_all_thinking}",
+        "WORKBUDDY_PROBE_INPUT_TOKENS": "${user_config.probe_input_tokens}",
+        "WORKBUDDY_POLL_INTERVAL_MS": "${user_config.poll_interval_ms}"
+      }
+    }
+  },
+  "ui": {
+    "surfaces": [
+      {
+        "id": "workbuddy-status",
+        "title": {
+          "zh-CN": "WorkBuddy 状态",
+          "en-US": "WorkBuddy Status"
+        },
+        "icon": "activity",
+        "server": "workbuddy",
+        "resourceUri": "ui://workbuddy/status",
+        "availability": "session"
+      }
+    ]
+  },
+  "userConfig": {
+    "early_refresh": {
+      "type": "boolean",
+      "default": true,
+      "title": "自动刷新即将过期的登录",
+      "description": "提前续期 min(5 天, 寿命×25%) 窗口内可续期的凭据（桌面端/导入凭据只读，不续期）。"
+    },
+    "auto_checkin": {
+      "type": "boolean",
+      "default": false,
+      "title": "自动每日签到",
+      "description": "每天为国内版全部账号自动签到一次（已签到不会重复领取）；仅国内版。"
+    },
+    "growth_redeem": {
+      "type": "boolean",
+      "default": false,
+      "title": "自动兑换成长奖励",
+      "description": "每天自动兑换成长可领取档位（两区）；只兑换网关标记为 available 的档位。"
+    },
+    "growth_activity": {
+      "type": "boolean",
+      "default": false,
+      "title": "自动点亮今日活跃",
+      "description": "每天每账号一次 ACP 会话点亮「今日活跃」（两区，消耗少量积分）。"
+    },
+    "credit_floor": {
+      "type": "number",
+      "default": 0,
+      "title": "积分安全线",
+      "description": "多账号选号/换号时跳过余额低于此值的账号；0 = 关闭。读不到余额的账号不排除。"
+    },
+    "account_pool": {
+      "type": "boolean",
+      "default": false,
+      "title": "多账号自动换号",
+      "description": "聊天请求在额度耗尽/限流/繁忙等失败时自动切换到下一个可用账号。"
+    },
+    "search_agentic": {
+      "type": "boolean",
+      "default": false,
+      "title": "联网搜索综述模式",
+      "description": "开启后搜索走 agentic 综述模式（可能计费）；重启生效。"
+    },
+    "search_max_chars": {
+      "type": "number",
+      "default": 30000,
+      "title": "搜索正文最大字符数",
+      "description": "搜索正文截断上限；重启生效。"
+    },
+    "keep_prompt_last": {
+      "type": "boolean",
+      "default": false,
+      "title": "把当前用户消息移到最后",
+      "description": "请求级开关；重启生效。"
+    },
+    "session_title": {
+      "type": "boolean",
+      "default": false,
+      "title": "会话标题走 WorkBuddy",
+      "description": "把会话标题请求改写到 WorkBuddy 标题模型；重启生效。"
+    },
+    "stable_conversation_id": {
+      "type": "boolean",
+      "default": true,
+      "title": "稳定会话 ID（前缀缓存）",
+      "description": "按请求前缀派生 X-Conversation-ID；重启生效。"
+    },
+    "channel_perturbation": {
+      "type": "string",
+      "default": "failure",
+      "title": "频道指纹扰动",
+      "description": "off / failure / always；重启生效。"
+    },
+    "wire_profile": {
+      "type": "string",
+      "default": "balanced",
+      "title": "请求身份档位",
+      "description": "balanced 或 conservative；重启生效。"
+    },
+    "cn_base": {
+      "type": "string",
+      "default": "",
+      "title": "国内版网关地址覆盖",
+      "description": "可选；只接受已知腾讯 WorkBuddy 域名的 https 绝对 URL；重启生效。"
+    },
+    "device_token_file": {
+      "type": "string",
+      "default": "",
+      "title": "设备 token 文件",
+      "description": "可选；重启生效。"
+    },
+    "image_tool_cn": {
+      "type": "boolean",
+      "default": false,
+      "title": "国内版生图授权",
+      "description": "允许模型调用 workbuddy_draw_image 使用国内版账号；默认关，修改后重启 ZCode 生效。"
+    },
+    "image_tool_global": {
+      "type": "boolean",
+      "default": false,
+      "title": "国际版生图授权",
+      "description": "允许模型调用 workbuddy_draw_image 使用国际版账号；默认关，修改后重启 ZCode 生效。"
+    },
+    "video_tool_cn": {
+      "type": "boolean",
+      "default": false,
+      "title": "国内版生视频授权",
+      "description": "允许模型调用 workbuddy_draw_video 使用国内版账号；默认关，修改后重启 ZCode 生效。"
+    },
+    "video_tool_global": {
+      "type": "boolean",
+      "default": false,
+      "title": "国际版生视频授权",
+      "description": "允许模型调用 workbuddy_draw_video 使用国际版账号；默认关，修改后重启 ZCode 生效。"
+    },
+    "cli_bridge_enabled": {
+      "type": "boolean",
+      "default": false,
+      "title": "启用 CodeBuddy CLI 路线",
+      "description": "注册 workbuddy_codebuddy_ask 工具；默认关，修改后重启 ZCode 生效。"
+    },
+    "drop_all_thinking": {
+      "type": "boolean",
+      "default": false,
+      "title": "剥离历史思考块",
+      "description": "出站请求移除历史 reasoning 字段。"
+    },
+    "probe_input_tokens": {
+      "type": "number",
+      "default": 0,
+      "title": "模型探测输入 token 数",
+      "description": "0=默认 25000；可选 10000/20000/30000/50000/100000。"
+    },
+    "poll_interval_ms": {
+      "type": "number",
+      "default": 300000,
+      "title": "面板自动刷新间隔（毫秒）",
+      "description": "60000/300000/600000/1800000/3600000。"
+    }
+  }
+}

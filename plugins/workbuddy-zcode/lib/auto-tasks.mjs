@@ -1,0 +1,212 @@
+/**
+ * 后台自动任务（在常驻 shim 守护进程里运行，跨会话生效）：
+ *   - 凭据到期前续期（受 earlyRefresh 控制，覆盖本区全部账号）
+ *   - 自动每日签到（仅国内版）
+ *   - 自动兑换成长奖励 / 自动点亮今日活跃（两区，后两者默认关闭，会消耗少量积分）
+ *
+ * 规则与状态机全部复用 engine/ 里的实现（auto-checkin、growth-run、growth-state-store、
+ * daily-done-store），这里只提供 ZCode 的时钟与账号枚举。
+ */
+import { checkinAllAccounts } from '../engine/account-pool-run.js'
+import {
+  redeemGrowthAll,
+  activateGrowthAll,
+  settledGrowthIds,
+  growthPendingTargets,
+  foldGrowthAttempt,
+} from '../engine/growth-run.js'
+import { activateGrowth } from '../engine/growth-acp.js'
+import {
+  emptyAutoCheckinState,
+  foldAttempt,
+  isDue,
+  localDayKey,
+  pendingTargets,
+} from '../engine/auto-checkin.js'
+import { readAutoCheckinState, writeAutoCheckinState } from '../engine/auto-checkin-store.js'
+import { readGrowthState, writeGrowthState } from '../engine/growth-state-store.js'
+import { markDoneToday } from '../engine/daily-done-store.js'
+import { growthHostOf } from '../engine/upstream.js'
+import { isRouterModelId } from '../engine/native-modality.js'
+import { getSetting, earlyRefreshFor } from './settings.mjs'
+import { poolAccountRows } from './account-runtime.mjs'
+
+const CREDENTIAL_REFRESH_INTERVAL_MS = 30 * 60_000
+
+function regionStore(engine, region) {
+  return engine?.store?.stores?.[region] ?? engine?.store
+}
+
+export function regionAccountTargets(rows) {
+  return (Array.isArray(rows) ? rows : []).map(row => ({
+    accountId: row.id,
+    accountName: row.accountName || row.id,
+    ...(row.enterprise === true ? { enterprise: true } : {}),
+  }))
+}
+
+export async function listEngineAccounts(engine, region) {
+  const store = regionStore(engine, region)
+  if (!store) return []
+  try {
+    const rows = await store.accounts()
+    return Array.isArray(rows) ? rows : []
+  } catch {
+    return []
+  }
+}
+
+/** 对所有（或指定）账号执行一次签到批次；返回逐账号结果行。 */
+export async function runCheckinBatch(engine, region, targets) {
+  const store = regionStore(engine, region)
+  const client = engine.client
+  const list = targets ?? regionAccountTargets(await poolAccountRows(region, store))
+  const rows = await checkinAllAccounts(list, {
+    credentialFor: id => store.credentialForUse(id),
+    fetchCheckinStatus: credential => client.fetchCheckinStatus(credential),
+    claimDailyCheckin: credential => client.claimDailyCheckin(credential),
+  })
+  try {
+    await markDoneToday('checkin', region, rows.filter(row => row.status === 'claimed' || row.status === 'already').map(row => row.accountId))
+  } catch { /* 记账失败不影响已拿到的结果 */ }
+  return rows
+}
+
+function growthModelFor(engine, region) {
+  const rows = Array.isArray(engine?.catalog?.current?.()) ? engine.catalog.current() : []
+  const picked = rows.find(row => typeof row?.id === 'string' && row.id !== '' && !isRouterModelId(row.id))
+  return picked?.id ?? (region === 'cn' ? 'hy3' : 'deepseek-v4.1-flash')
+}
+
+/** 执行一次成长批次（兑换或点亮活跃）；返回逐账号结果行。 */
+export async function runGrowthBatch(engine, region, cap, targets) {
+  const store = regionStore(engine, region)
+  const client = engine.client
+  const list = targets ?? regionAccountTargets(await poolAccountRows(region, store))
+  let rows
+  if (cap === 'growth-redeem') {
+    rows = await redeemGrowthAll(list, {
+      credentialFor: id => store.credentialForUse(id),
+      readStreak: credential => client.fetchGrowthStreak(credential),
+      redeem: (credential, tier) => client.redeemGrowthTier(credential, tier),
+    })
+  } else {
+    const model = growthModelFor(engine, region)
+    rows = await activateGrowthAll(list, async (accountId) => {
+      const credential = await store.credentialForUse(accountId)
+      if (credential === undefined) return { status: 'failed', reason: 'no stored credential' }
+      const host = growthHostOf(credential)
+      return await activateGrowth({
+        base: host,
+        accessToken: credential.accessToken,
+        origin: host,
+        model,
+        heatmap: async () => {
+          const cell = await client.fetchGrowthToday(credential)
+          return cell === undefined ? undefined : { isActive: cell.isActive, score: cell.score }
+        },
+      })
+    })
+  }
+  try {
+    await markDoneToday(cap, region, settledGrowthIds(rows, cap))
+  } catch { /* ignore */ }
+  return rows
+}
+
+/** 一次后台 tick（导出供测试/手动触发；永不抛出）。 */
+export async function runAutoTick(engine, region, state, logger) {
+  const store = regionStore(engine, region)
+  if (!store) return
+  const now = Date.now()
+  const today = localDayKey(now)
+
+  // 1) 凭据到期前续期：受每区 earlyRefresh 开关控制，覆盖本区全部账号。
+  if (earlyRefreshFor(region) && now - state.lastCredentialAt >= CREDENTIAL_REFRESH_INTERVAL_MS) {
+    state.lastCredentialAt = now
+    const rows = await poolAccountRows(region, store)
+    for (const row of rows) {
+      if (typeof row?.id !== 'string' || row.id === '') continue
+      try { await store.credentialForUse(row.id) } catch { /* 只读过期等错误在具体使用时反馈 */ }
+    }
+  }
+
+  // 2) 自动每日签到（仅国内版）。
+  if (region === 'cn' && getSetting('autoCheckin') === true) {
+    const rows = await poolAccountRows(region, store)
+    const targets = regionAccountTargets(rows)
+    if (targets.length > 0) {
+      const stored = await readAutoCheckinState(region)
+      const current = stored === undefined || stored.day !== today ? emptyAutoCheckinState(today) : stored
+      const pending = pendingTargets(targets, current)
+      if (isDue(current, pending.length, now)) {
+        const results = await runCheckinBatch(engine, region, pending)
+        const folded = foldAttempt(current, results, now, targets.length + current.doneAccountIds.length)
+        await writeAutoCheckinState(region, folded)
+        logger?.info?.(`workbuddy: 自动签到（${region}）完成 ${results.filter(r => r.status === 'claimed' || r.status === 'already').length}/${pending.length}`)
+      }
+    }
+  }
+
+  // 2.5) 定时只读刷新模型目录/倍率（不花积分，不增删账号）。
+  if (getSetting('autoRefreshMultipliers') === true && typeof engine?.catalog?.refresh === 'function') {
+    const hours = Number(getSetting('multiplierRefreshHours')) || 6
+    const intervalMs = Math.max(1, hours) * 60 * 60_000
+    if (now - (state.lastCatalogRefreshAt ?? 0) >= intervalMs) {
+      state.lastCatalogRefreshAt = now
+      try {
+        await engine.catalog.refresh(engine.client)
+        logger?.info?.(`workbuddy: 定时刷新模型目录完成（${region}）`)
+      } catch (error) {
+        logger?.warn?.(`workbuddy: 定时刷新模型目录失败（${region}）${error?.message ?? error}`)
+      }
+    }
+  }
+
+  // 3) 成长任务：兑换成长奖励 / 点亮今日活跃（两区，各自开关）。
+  const growthCaps = [
+    ['growth-redeem', 'growthRedeem'],
+    ['growth-activity', 'growthActivity'],
+  ]
+  for (const [cap, settingKey] of growthCaps) {
+    if (getSetting(settingKey) !== true) continue
+    const rows = await poolAccountRows(region, store)
+    const targets = regionAccountTargets(rows).map(row => ({ accountId: row.accountId, accountName: row.accountName }))
+    if (targets.length === 0) continue
+    const stored = await readGrowthState(cap, region)
+    const current = stored === undefined || stored.day !== today ? emptyAutoCheckinState(today) : stored
+    const pending = growthPendingTargets(targets, current)
+    if (pending.length === 0) continue
+    const results = await runGrowthBatch(engine, region, cap, pending)
+    const settled = settledGrowthIds(results, cap)
+    const folded = foldGrowthAttempt(current, settled, targets.length, now)
+    await writeGrowthState(cap, region, folded)
+    logger?.info?.(`workbuddy: 自动${cap === 'growth-redeem' ? '兑换成长奖励' : '点亮今日活跃'}（${region}）结算 ${settled.length}/${pending.length}`)
+  }
+}
+
+/** 在 shim 守护进程里启动后台自动任务；返回停止函数。 */
+export function startAutoTasks({ engine, region, logger } = {}) {
+  const state = { lastCredentialAt: 0, lastCatalogRefreshAt: Date.now(), running: false }
+  let stopped = false
+  const tick = async () => {
+    if (stopped || state.running) return
+    state.running = true
+    try {
+      await runAutoTick(engine, region, state, logger)
+    } catch (error) {
+      logger?.warn?.(`workbuddy: 自动任务 tick 失败（${region}）${error?.message ?? error}`)
+    } finally {
+      state.running = false
+    }
+  }
+  const initial = setTimeout(() => { void tick() }, 5_000)
+  initial.unref?.()
+  const timer = setInterval(() => { void tick() }, 60_000)
+  timer.unref?.()
+  return () => {
+    stopped = true
+    clearTimeout(initial)
+    clearInterval(timer)
+  }
+}

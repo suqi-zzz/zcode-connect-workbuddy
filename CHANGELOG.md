@@ -1,0 +1,52 @@
+# Changelog
+
+本项目遵循语义化版本。历史记录对应 ZCode 版 `workbuddy-zcode` 的迭代。
+
+## 1.6.1 (2026-12-19)
+
+### Fixes
+
+- 修复流式推理被拆成逐字「思考」块的问题：上游流式帧每帧携带 `"tool_calls": []` 占位，ZCode 的 openai-compatible 解析器把它当成工具调用，导致每个推理增量都触发一次 reasoning 块结束/重新开始；兼容代理现在逐帧删除空洞占位字段再转发（保留正文、真实工具调用与 `[DONE]`）。
+- 修复由此导致的会话界面卡顿：ZCode 将每个 reasoning 块持久化为独立 part，逐字拆块会使会话累积数万条 part、拖慢会话快照与渲染投影；修复后每个回合只写入一条 reasoning part。
+
+## 1.6.0 (2026-12-19)
+
+### Features
+
+- 生图/生视频默认关闭、按区域授权（`imageToolCn` / `imageToolGlobal` / `videoToolCn` / `videoToolGlobal`），未授权时不注册对应工具；新增媒体模型偏好设置。
+- 模型级细粒度覆盖 `modelOverrides`：上下文预算、图片输入、可关闭思考可逐模型覆盖核验表。
+- 账号池完整语义：成员过滤、优先顺序、测试模型、探测输入 token 数，复用引擎 `rankPool` 与持久化探测/余额/轮换记录。
+- 新增 OAuth 登录（`workbuddy_oauth_start` / `workbuddy_oauth_poll`）、凭据导出/预览导入/移除与退出登录工具；面板账号页同步支持。
+- 新增设备身份工具 `workbuddy_device` 与设备档位设置。
+- CodeBuddy CLI 路线：`workbuddy_codebuddy_ask` 工具与 `/wb-codebuddy` 命令（默认关闭，需本机 CodeBuddy CLI）。
+- 请求与展示补全：出站剥离历史思考块、最近一轮积分/token 消耗、定时刷新目录、面板自动刷新；设置项增至 59 项，`userConfig` 增至 23 项。
+
+### Fixes
+
+- 兼容代理同时匹配 `/v1/chat/completions` 与 `/chat/completions`，后台非流式请求（会话标题、项目记忆提取）返回标准 `chat.completion`。
+- 本地代理与引擎 shim 的 HTTP `keepAliveTimeout` 提高到 120 秒，避免复用刚关闭的空闲连接导致偶发 `read ECONNRESET`。
+
+## 1.5.0 (2026-12-19)
+
+### Features
+
+- 新增 7 个工具：`workbuddy_accounts`、`workbuddy_set_account`、`workbuddy_batch_checkin`、`workbuddy_batch_test`、`workbuddy_growth`、`workbuddy_settings`、`workbuddy_diagnostics`（工具总数 13 → 20）。
+- 状态面板升级为五标签控制台：总览 / 账号 / 模型 / 设置 / 诊断。
+- 新增 15 项 `userConfig` 官方配置表单与 `settings.json`，支持请求整形类开关；守护进程在配置变化时自动重启并复用端口与密钥。
+- 多账号运行时：账号选择持久化、积分安全线、失败自动换号、批量签到/测试。
+- 守护进程后台任务：到期前自动续期、自动签到（国内版）、自动兑换成长奖励/点亮活跃。
+
+## 1.2.0 (2026-12-16)
+
+### Features
+
+- 双供应商并行（`workbuddy-local` / `workbuddy-global`），独立引擎与兼容代理端口、独立状态文件。
+- 每区 provider 与模型规则同步写入 `provider_config.json`；支持逐模型启停、模型可用性测试、测速、繁忙度、积分、签到、福利、账号池等工具。
+- MCP 两阶段启动：先本地装配并立即应答 `initialize`，网络/守护/provider 初始化放后台。
+- 状态面板（`ui://workbuddy/status`）与 `/wb-status`、`/wb-models`、`/wb-image`、`/wb-search` 命令。
+- 引擎同步上游 v5.41.1：仅续期插件自有凭据（桌面端/导入只读）、积分统计排除云服务资源点、边缘 401 降级、自动刷新开关等。
+- 修复 `workbuddy_busy` / `workbuddy_benefits` / `workbuddy_models` 展示与计数；补齐 `mirrorReasoningContentField` 与请求体诊断去重。
+
+## 1.0.0
+
+- 首个可用版本：ZCode 插件宿主入口、MCP stdio 服务、引擎移植、兼容代理（SSE→JSON 聚合）与状态面板。

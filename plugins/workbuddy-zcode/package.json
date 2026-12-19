@@ -1,0 +1,36 @@
+{
+  "name": "workbuddy-zcode",
+  "version": "1.6.1",
+  "private": true,
+  "type": "module",
+  "description": "WorkBuddy 登录态接入 ZCode：双区模型 provider、生图、生视频、联网搜索、账号运维与状态面板",
+  "author": "苏柒 (https://github.com/suqi-zzz)",
+  "license": "MIT",
+  "homepage": "https://github.com/suqi-zzz/zcode-connect-workbuddy",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/suqi-zzz/zcode-connect-workbuddy.git",
+    "directory": "plugins/workbuddy-zcode"
+  },
+  "bugs": {
+    "url": "https://github.com/suqi-zzz/zcode-connect-workbuddy/issues"
+  },
+  "keywords": [
+    "zcode-plugin",
+    "workbuddy",
+    "codebuddy",
+    "model-provider",
+    "credits"
+  ],
+  "main": "lib/index.mjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "doctor": "node engine/bin.js doctor",
+    "status": "node engine/bin.js status",
+    "logout": "node engine/bin.js logout",
+    "smoke": "node scripts/mcp-smoke.mjs",
+    "validate": "node scripts/validate-config.mjs"
+  }
+}
