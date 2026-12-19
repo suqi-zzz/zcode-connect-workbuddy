@@ -121,6 +121,6 @@ node scripts/mcp-smoke.mjs
 
 ## 许可证与致谢
 
-[MIT](LICENSE) · Copyright (c) 2026 苏柒
+[MIT](LICENSE) · Copyright (c) 2026 suqi-zzz
 
 本项目的引擎逻辑来自 [dsh-connect-workbuddy](https://github.com/dingminhua/dsh-connect-workbuddy)（MIT，Copyright (c) 2026 LaoDing），并间接参考了 `dsh-workbuddy-connect`、`workbuddy2api` 等开源项目；完整列表与许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与[致谢](docs/README/16-致谢.md)。

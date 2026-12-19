@@ -84,6 +84,6 @@ No telemetry is collected. Credentials are read only from your local WorkBuddy d
 
 ## License & acknowledgements
 
-[MIT](LICENSE) · Copyright (c) 2026 苏柒
+[MIT](LICENSE) · Copyright (c) 2026 suqi-zzz
 
 Engine modules are derived from [dsh-connect-workbuddy](https://github.com/dingminhua/dsh-connect-workbuddy) (MIT, Copyright (c) 2026 LaoDing). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [致谢](docs/README/16-致谢.md) for the full list.

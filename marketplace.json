@@ -6,7 +6,7 @@
     "en": "ZCode plugin marketplace for WorkBuddy (China & Global editions): model providers, image/video generation, web search and status panel."
   },
   "owner": {
-    "name": "苏柒",
+    "name": "suqi-zzz",
     "url": "https://github.com/suqi-zzz"
   },
   "plugins": [
@@ -25,7 +25,7 @@
         "en": "Connect local WorkBuddy sign-in to ZCode: dual-region model providers, image/video generation, web search, account tools and a status panel."
       },
       "author": {
-        "name": "苏柒",
+        "name": "suqi-zzz",
         "url": "https://github.com/suqi-zzz"
       },
       "license": "MIT",
