@@ -1,0 +1,16 @@
+# 内部开发资料（不随公开仓库分发）
+/src-repo/
+/src-npm/
+/src-download/
+/docs-dl/
+/tree.json
+/release/
+/plugins/dsh-connect-workbuddy/
+/plugins/workbuddy-zcode/交接文档-workbuddy-zcode.md
+/plugins/workbuddy-zcode/node_modules/
+
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+/plugins/marketplace.json
