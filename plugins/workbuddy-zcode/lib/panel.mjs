@@ -331,7 +331,7 @@ ${order.map(region => regionCard(region, regions[region])).join('\n')}
   async function connect() {
     try {
       await call('ui/initialize', {
-        appInfo: { name: 'workbuddy-status', version: '1.7.1' },
+        appInfo: { name: 'workbuddy-status', version: '1.7.2' },
         appCapabilities: {},
         protocolVersion: '2025-06-18',
       }, 3000);

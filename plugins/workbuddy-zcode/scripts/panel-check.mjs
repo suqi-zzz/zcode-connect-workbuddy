@@ -37,7 +37,7 @@ const html = renderPanelHtml({
   },
   stateFile: 'state.json',
   logFile: 'shim-daemon.log',
-  version: '1.7.1',
+  version: '1.7.2',
   generatedAt: '2026-12-15T09:00:00.000Z',
 })
 
@@ -57,4 +57,4 @@ console.log('has two regions', html.includes('data-region="cn"') && html.include
 console.log('no raw </script> in snapshot', !html.slice(0, start).includes('</script>'))
 console.log('has tabs', ['overview', 'accounts', 'models', 'settings', 'diagnostics'].every(tab => html.includes('data-tab="' + tab + '"')))
 console.log('has settings form fields', html.includes('data-setting="earlyRefresh"') && html.includes('data-setting="creditFloor"') && html.includes('data-setting="modelOverrides"'))
-console.log('appInfo 1.7.1', html.includes("version: '1.7.1'"))
+console.log('appInfo 1.7.2', html.includes("version: '1.7.2'"))

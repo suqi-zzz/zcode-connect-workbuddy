@@ -25,6 +25,7 @@ import {
 } from './account-runtime.mjs'
 import { startAutoTasks } from './auto-tasks.mjs'
 import { syncRegionArtifacts } from './region-sync.mjs'
+import { fallbackModelsFor } from '../engine/catalog.js'
 
 function parseArgs(argv) {
   const out = {}
@@ -116,15 +117,15 @@ async function main() {
   let syncingProvider = false
   let lastRefreshAttemptAt = Date.now()
   const syncCatalogToProvider = async (reason = '') => {
-    if (!engine.loggedIn || publicPort === undefined || syncingProvider) return
+    if (publicPort === undefined || syncingProvider) return
     let live = false
-    try { live = engine.catalog.hasLiveRoster() === true } catch { live = false }
-    if (!live) return
-    const rows = engine.catalog.current()
+    try { live = engine.loggedIn === true && engine.catalog.hasLiveRoster() === true } catch { live = false }
+    let rows = engine.catalog.current()
+    if (!Array.isArray(rows) || rows.length === 0) rows = fallbackModelsFor(region)
     if (!Array.isArray(rows) || rows.length === 0) return
     syncingProvider = true
     try {
-      const result = syncRegionArtifacts({ region, port: publicPort, secret, rows })
+      const result = syncRegionArtifacts({ region, port: publicPort, secret, rows, isLive: live })
       if (!result.skipped && (result.providerChanged || result.rulesChanged)) {
         logger.info(`workbuddy-daemon[${region}]: 模型目录已同步到供应商（${result.ids.length} 个模型${result.rulesChanged ? `，规则 ${result.ruleCount} 条` : ''}）${reason ? `，触发：${reason}` : ''}`)
       }
@@ -138,6 +139,11 @@ async function main() {
   const refreshCatalogAndSync = () => {
     if (refreshInFlight !== undefined) return refreshInFlight
     refreshInFlight = (async () => {
+      if (engine.loggedIn !== true) {
+        lastRefreshAttemptAt = Date.now()
+        await syncCatalogToProvider('refresh')
+        return
+      }
       try {
         await engine.catalog.refresh(engine.client)
       } finally {

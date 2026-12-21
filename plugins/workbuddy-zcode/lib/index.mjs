@@ -27,6 +27,7 @@ import {
 } from './provider-sync.mjs'
 import { removeModelRules } from './model-rules.mjs'
 import { syncRegionArtifacts, resolveEnabledModelIds } from './region-sync.mjs'
+import { fallbackModelsFor } from '../engine/catalog.js'
 import { accountTools } from './account-tools.mjs'
 import { extraAccountTools } from './account-extra.mjs'
 import { cliTools, cliBridgeToolEnabled } from './cli-tool.mjs'
@@ -34,7 +35,7 @@ import { renderPanelHtml } from './panel.mjs'
 import { describeSettings } from './settings.mjs'
 import { accountRowUsable } from './account-runtime.mjs'
 
-const VERSION = '1.7.1'
+const VERSION = '1.7.2'
 const SERVER_NAME = 'workbuddy-zcode'
 // ZCode 的 ui.surfaces 校验要求 resourceUri 必须以 ui:// 开头（否则整条 surface 被丢弃）。
 const STATUS_RESOURCE_URI = 'ui://workbuddy/status'
@@ -267,21 +268,13 @@ async function initRegionProviders(engines) {
     if (!regional) return
     const spec = regionSpec(region)
 
-    // 没登录就不登记 provider：下拉里放一个一发就报错的供应商没有意义。
-    // 同时撤掉之前登录时留下的旧登记，避免登出后选择器里残留连不上的条目。
+    // 即使本区未登录也登记 provider：全新 ZCode（没有任何可用模型）里用户需要先看到
+    // WorkBuddy 供应商，登录/OAuth 后无需重启即可使用。未登录时用静态兜底模型列表占位，
+    // 登录后刷新目录会自动更新为真实模型清单与规则。
     if (!regional.loggedIn) {
       log.info(regional.credentialExpired
-        ? `${spec.label}：登录已过期且只读，跳过 provider 登记（${regional.credentialError ?? '桌面端/导入凭据只读'}）`
-        : `${spec.label}：未登录，跳过 provider 登记`)
-      try {
-        const removed = removeProvider({ region })
-        if (removed.changed) log.info(`${spec.label}：已撤下旧的 provider 登记`)
-        const removedRules = removeModelRules({ region })
-        if (removedRules.changed) log.info(`${spec.label}：已清理旧的模型规则`)
-      } catch (error) {
-        log.warn(`${spec.label}：清理旧 provider 失败 ${error?.message ?? error}`)
-      }
-      return
+        ? `${spec.label}：登录已过期且只读，仍登记 provider（${regional.credentialError ?? '桌面端/导入凭据只读'}）；请到 WorkBuddy 桌面端重新登录`
+        : `${spec.label}：本区未登录，先用静态模型列表登记 provider；登录后会自动刷新`)
     }
 
     // 目录刷新在后台进行，不阻塞守护进程与 provider 登记：首装/新环境时 provider
@@ -311,7 +304,9 @@ async function initRegionProviders(engines) {
     await Promise.race([refreshPromise, sleep(3000)])
 
     // 以守护进程实际能服务的清单为准（防止守护进程已拉到新目录而宿主进程还在兜底）。
+    const fallbackRows = fallbackModelsFor(region)
     let pool = regional.catalog.current().map(row => row?.id).filter(Boolean)
+    if (pool.length === 0) pool = fallbackRows.map(row => row?.id).filter(Boolean)
     try {
       const res = await fetch(`${daemon.baseUrl}/v1/models`, {
         headers: { Authorization: `Bearer ${daemon.secret}` },
@@ -320,6 +315,7 @@ async function initRegionProviders(engines) {
       const json = await res.json()
       const served = Array.isArray(json?.data) ? json.data.map(row => row?.id).filter(Boolean) : []
       if (served.length > 0) pool = served
+      else if (pool.length === 0) pool = fallbackRows.map(row => row?.id).filter(Boolean)
     } catch (error) {
       log.warn(`${spec.label}：读取守护进程模型清单失败，沿用进程内目录 ${error?.message ?? error}`)
     }
@@ -331,9 +327,9 @@ async function initRegionProviders(engines) {
         region,
         port: daemon.port,
         secret: daemon.secret,
-        rows: regional.catalog.current().length > 0 ? regional.catalog.current() : pool.map(id => ({ id })),
+        rows: regional.catalog.current().length > 0 ? regional.catalog.current() : (fallbackRows.length > 0 ? fallbackRows : pool.map(id => ({ id }))),
         modelIds: resolveEnabledModelIds(region, pool),
-        isLive: regional.catalog.hasLiveRoster() === true,
+        isLive: regional.loggedIn === true && regional.catalog.hasLiveRoster() === true,
         keepModelIds: pool,
       })
       if (result.skipped) {
