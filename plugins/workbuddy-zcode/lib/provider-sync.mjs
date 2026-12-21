@@ -9,7 +9,10 @@
  * 决定的。所以这里只写「状态文件里那个真实端口」，写之前必须确认 shim 活着，
  * 否则等于把一个必坏的地址写进配置。
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import {
+  closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync,
+  rmSync, statSync, writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /** ZCode 个人 provider 配置路径。 */
@@ -45,9 +48,18 @@ function backup(path) {
 
 /** 原子落盘：先写临时文件再 rename，避免进程中断时留下半截 JSON。 */
 function writeJSONAtomic(path, value) {
-  const tmp = `${path}.${process.pid}.tmp`
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`
   writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8')
-  renameSync(tmp, path)
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(tmp, path)
+      return
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) || attempt >= 20) throw error
+      // Windows 上 antivirus/索引/Other进程短暂占用目标文件时 rename 会 EPERM/EBUSY。
+      sleepSync(25)
+    }
+  }
 }
 
 /** 空骨架：首次写入时 ZCode 可能还没有这个文件。 */
@@ -59,6 +71,62 @@ function emptyConfig() {
       providerConfigRules: { templateRules: [], providerRules: [] },
       modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
     },
+  }
+}
+
+/* ─────────────────────── 跨进程配置写入锁 ─────────────────────── */
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * 串行化对 provider_config.json 的读-改-写。
+ *
+ * 两区初始化、定时同步、多个会话的 MCP 宿主进程都可能同时调用
+ * syncProvider / syncModelRules：没有锁时后写者会用自己的旧快照覆盖前者刚写的
+ * 另一区规则，表现为「只登记了一个供应商」「模型规则丢失」，甚至让 daemon 的
+ * 新 secret 与 ZCode 读到的 apiKey 对不上（401）。
+ *
+ * 锁是旁边的 `.lock` 文件（`wx` 创建）；持有者异常退出留下的陈旧锁按年龄/pid 回收。
+ */
+export function withProviderConfigLock(path, fn) {
+  const lockPath = `${path}.lock`
+  mkdirSync(dirname(lockPath), { recursive: true })
+  const deadline = Date.now() + 15_000
+  let owned = false
+  while (!owned) {
+    try {
+      const fd = openSync(lockPath, 'wx')
+      try { writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }), 'utf8') }
+      finally { closeSync(fd) }
+      owned = true
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      let stale = false
+      try {
+        const info = JSON.parse(readFileSync(lockPath, 'utf8'))
+        const age = Date.now() - (Number(info?.at) || 0)
+        let alive = false
+        if (Number.isInteger(info?.pid)) {
+          try { process.kill(info.pid, 0); alive = true } catch { alive = false }
+        }
+        if (!alive || age > 30_000) stale = true
+      } catch {
+        try { stale = Date.now() - statSync(lockPath).mtimeMs > 5_000 } catch { stale = true }
+      }
+      if (stale) {
+        try { rmSync(lockPath, { force: true }) } catch { /* 下一个循环重试 */ }
+        continue
+      }
+      if (Date.now() > deadline) throw new Error('provider_config 写入锁等待超时')
+      sleepSync(20)
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    try { rmSync(lockPath, { force: true }) } catch { /* ignore */ }
   }
 }
 
@@ -105,37 +173,39 @@ export function syncProvider({ region = 'cn', port, secret, modelIds, enabled = 
   if (!Number.isInteger(port) || port <= 0) throw new Error(`无效端口 ${port}`)
   if (typeof secret !== 'string' || secret.length < 16) throw new Error('无效密钥')
 
-  const { providerId } = providerOf(region)
-  const rule = buildProviderRule({ region, port, secret, modelIds, enabled })
-  const existing = readJSON(path) ?? emptyConfig()
+  return withProviderConfigLock(path, () => {
+    const { providerId } = providerOf(region)
+    const rule = buildProviderRule({ region, port, secret, modelIds, enabled })
+    const existing = readJSON(path) ?? emptyConfig()
 
-  const config = existing.config ?? emptyConfig().config
-  const rules = config.providerConfigRules ?? { templateRules: [], providerRules: [] }
-  const list = Array.isArray(rules.providerRules) ? rules.providerRules : []
+    const config = existing.config ?? emptyConfig().config
+    const rules = config.providerConfigRules ?? { templateRules: [], providerRules: [] }
+    const list = Array.isArray(rules.providerRules) ? rules.providerRules : []
 
-  const index = list.findIndex(row => row?.providerId === providerId)
-  const before = index === -1 ? undefined : JSON.stringify(list[index])
-  const after = JSON.stringify(rule)
+    const index = list.findIndex(row => row?.providerId === providerId)
+    const before = index === -1 ? undefined : JSON.stringify(list[index])
+    const after = JSON.stringify(rule)
 
-  if (before === after) {
-    return { path, backupPath: undefined, changed: false }
-  }
+    if (before === after) {
+      return { path, backupPath: undefined, changed: false }
+    }
 
-  const next = [...list]
-  if (index === -1) next.push(rule)
-  else next[index] = rule
-  rules.providerRules = next
-  config.providerConfigRules = rules
+    const next = [...list]
+    if (index === -1) next.push(rule)
+    else next[index] = rule
+    rules.providerRules = next
+    config.providerConfigRules = rules
 
-  const providerOrder = Array.isArray(config.providerOrder) ? [...config.providerOrder] : []
-  if (!providerOrder.includes(providerId)) providerOrder.push(providerId)
-  config.providerOrder = providerOrder
+    const providerOrder = Array.isArray(config.providerOrder) ? [...config.providerOrder] : []
+    if (!providerOrder.includes(providerId)) providerOrder.push(providerId)
+    config.providerOrder = providerOrder
 
-  const backupPath = backup(path)
-  mkdirSync(dirname(path), { recursive: true })
-  writeJSONAtomic(path, { ...existing, config })
+    const backupPath = backup(path)
+    mkdirSync(dirname(path), { recursive: true })
+    writeJSONAtomic(path, { ...existing, config })
 
-  return { path, backupPath, changed: true }
+    return { path, backupPath, changed: true }
+  })
 }
 
 /**
@@ -143,38 +213,42 @@ export function syncProvider({ region = 'cn', port, secret, modelIds, enabled = 
  * 只删 LEGACY_PROVIDER_IDS 里的，不碰用户自己的东西。
  */
 export function purgeLegacyProviders({ path = PROVIDER_CONFIG_PATH } = {}) {
-  const existing = readJSON(path)
-  const rules = existing?.config?.providerConfigRules
-  const list = rules?.providerRules
-  if (!Array.isArray(list)) return { changed: false }
-  const next = list.filter(row => !LEGACY_PROVIDER_IDS.includes(row?.providerId))
-  if (next.length === list.length) return { changed: false }
-  const backupPath = backup(path)
-  rules.providerRules = next
-  existing.config.providerOrder = (existing.config.providerOrder ?? [])
-    .filter(id => !LEGACY_PROVIDER_IDS.includes(id))
-  writeJSONAtomic(path, existing)
-  return { changed: true, backupPath }
+  return withProviderConfigLock(path, () => {
+    const existing = readJSON(path)
+    const rules = existing?.config?.providerConfigRules
+    const list = rules?.providerRules
+    if (!Array.isArray(list)) return { changed: false }
+    const next = list.filter(row => !LEGACY_PROVIDER_IDS.includes(row?.providerId))
+    if (next.length === list.length) return { changed: false }
+    const backupPath = backup(path)
+    rules.providerRules = next
+    existing.config.providerOrder = (existing.config.providerOrder ?? [])
+      .filter(id => !LEGACY_PROVIDER_IDS.includes(id))
+    writeJSONAtomic(path, existing)
+    return { changed: true, backupPath }
+  })
 }
 
 /** 从配置里撤掉一个区的 provider，用于卸载或排障回滚。 */
 export function removeProvider({ region = 'cn', path = PROVIDER_CONFIG_PATH } = {}) {
-  const { providerId } = providerOf(region)
-  const existing = readJSON(path)
-  if (!existing?.config) return { changed: false }
-  const rules = existing.config.providerConfigRules
-  const list = rules?.providerRules
-  if (!Array.isArray(list)) return { changed: false }
+  return withProviderConfigLock(path, () => {
+    const { providerId } = providerOf(region)
+    const existing = readJSON(path)
+    if (!existing?.config) return { changed: false }
+    const rules = existing.config.providerConfigRules
+    const list = rules?.providerRules
+    if (!Array.isArray(list)) return { changed: false }
 
-  const next = list.filter(row => row?.providerId !== providerId)
-  if (next.length === list.length) return { changed: false }
+    const next = list.filter(row => row?.providerId !== providerId)
+    if (next.length === list.length) return { changed: false }
 
-  const backupPath = backup(path)
-  rules.providerRules = next
-  existing.config.providerOrder = (existing.config.providerOrder ?? [])
-    .filter(id => id !== providerId)
-  writeJSONAtomic(path, existing)
-  return { changed: true, backupPath }
+    const backupPath = backup(path)
+    rules.providerRules = next
+    existing.config.providerOrder = (existing.config.providerOrder ?? [])
+      .filter(id => id !== providerId)
+    writeJSONAtomic(path, existing)
+    return { changed: true, backupPath }
+  })
 }
 
 /** 读回一个区当前登记的规则，供面板显示。 */

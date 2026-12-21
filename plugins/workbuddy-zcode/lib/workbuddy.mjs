@@ -26,7 +26,7 @@ import { createWorkBuddySearchProvider } from '../engine/web-search.js'
 import { createDeviceProfileLookup, readDeviceSettings, setDeviceMode } from '../engine/device-profile.js'
 import { createTuringSdk } from '../engine/turing-sdk.js'
 import { resolveCnGateway, WORKBUDDY_CN_BASE_ENV } from '../engine/cn-gateway.js'
-import { readProviderRule } from './provider-sync.mjs'
+import { readProviderRule, PROVIDER_CONFIG_PATH } from './provider-sync.mjs'
 import { getSetting, earlyRefreshFor, mediaToolAuthorized, anyMediaToolAuthorized } from './settings.mjs'
 import {
   applyStoredSelection, createPoolRuntime, pickNextAccountCredential,
@@ -50,7 +50,7 @@ const SIGNATURE_ENV_KEYS = [
   'WORKBUDDY_DEVICE_MODE', 'WORKBUDDY_DEVICE_SDK_ENABLED',
 ]
 /** 改插件版本时递增，确保升级后首次启动会重启旧版守护进程。 */
-const DAEMON_PROTOCOL_REVISION = 'workbuddy-zcode/1.6.1'
+const DAEMON_PROTOCOL_REVISION = 'workbuddy-zcode/1.7.0'
 export function computeEnvSignature() {
   const payload = [DAEMON_PROTOCOL_REVISION, ...SIGNATURE_ENV_KEYS.map(key => [key, process.env[key] ?? ''])]
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 24)
@@ -179,6 +179,57 @@ export function clearState(file = STATE_FILE) {
   try { rmSync(file, { force: true }) } catch { /* ignore */ }
 }
 
+/* ─────────────────────── 稳定密钥与目录缓存 ─────────────────────── */
+
+/** 每区一份持久化本地代理密钥：daemon 重启/状态文件丢失时保持不变，避免 ZCode 缓存的 apiKey 失效。 */
+function secretFileOf(region) {
+  return join(STATE_DIR, `secret.${region}`)
+}
+
+function readStoredSecret(region) {
+  try {
+    const value = readFileSync(secretFileOf(region), 'utf8').trim()
+    return value.length >= 16 ? value : undefined
+  } catch { return undefined }
+}
+
+function persistSecret(region, secret) {
+  if (typeof secret !== 'string' || secret.length < 16) return
+  try {
+    mkdirSync(STATE_DIR, { recursive: true })
+    const file = secretFileOf(region)
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, secret, 'utf8')
+    renameSync(tmp, file)
+  } catch { /* 持久化失败不影响本次启动 */ }
+}
+
+/** 每区最近一次成功拉到的实时模型目录（含推理档位/倍率/多模态），网络失败时兜底。 */
+function catalogCacheFileOf(region) {
+  return join(STATE_DIR, `catalog.${region}.json`)
+}
+
+export function readCachedCatalog(region) {
+  try {
+    const parsed = JSON.parse(readFileSync(catalogCacheFileOf(region), 'utf8'))
+    const rows = Array.isArray(parsed) ? parsed : parsed?.rows
+    if (!Array.isArray(rows)) return undefined
+    const valid = rows.filter(row => row && typeof row === 'object' && typeof row.id === 'string' && row.id !== '')
+    return valid.length > 0 ? valid : undefined
+  } catch { return undefined }
+}
+
+export function writeCachedCatalog(region, rows) {
+  try {
+    if (!Array.isArray(rows) || rows.length === 0) return
+    mkdirSync(STATE_DIR, { recursive: true })
+    const file = catalogCacheFileOf(region)
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify({ version: 1, savedAt: new Date().toISOString(), rows }, null, 2), 'utf8')
+    renameSync(tmp, file)
+  } catch { /* 缓存失败不影响主流程 */ }
+}
+
 /**
  * 探测 shim 是否活着。
  *
@@ -300,10 +351,56 @@ function createAggregateStore(client, logger, scope) {
   }
 }
 
+/** 升级兜底：从现有 provider_config 的模型规则还原一份目录行（含推理档位/看图等）。 */
+function catalogRowsFromProviderRules(region) {
+  try {
+    const existing = JSON.parse(readFileSync(PROVIDER_CONFIG_PATH, 'utf8'))
+    const providerId = regionSpec(region).providerId
+    const manual = existing?.config?.modelConfigRules?.manualProviderModelRules
+    if (!Array.isArray(manual)) return undefined
+    const rows = []
+    for (const rule of manual) {
+      if (rule?.providerId !== providerId || typeof rule?.modelId !== 'string') continue
+      const p = rule.config?.properties ?? {}
+      const values = Array.isArray(rule.config?.optionSpecs?.reasoningLevel?.values)
+        ? rule.config.optionSpecs.reasoningLevel.values
+        : []
+      const efforts = values.filter(v => v !== 'off' && v !== 'default')
+      const row = {
+        id: rule.modelId,
+        name: rule.modelId,
+        contextWindow: Number.isInteger(p.contextWindow) && p.contextWindow > 0 ? p.contextWindow : 128_000,
+        maxTokens: Number.isInteger(rule.config?.optionSpecs?.maxOutputTokens?.max)
+          ? rule.config.optionSpecs.maxOutputTokens.max
+          : 8192,
+        supportsImages: p.inputFormat?.supportsImage === true,
+        supportsToolCall: p.supportsJsonSchemaOutput === true,
+      }
+      if (efforts.length > 0 || values.includes('off')) {
+        row.reasoning = {
+          ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
+          canDisableThinking: values.includes('off'),
+        }
+      }
+      rows.push(row)
+    }
+    return rows.length > 0 ? rows : undefined
+  } catch { return undefined }
+}
+
 function createAggregateCatalog(store, logger, scope) {
   const regions = scope === undefined ? [...REGIONS] : [scope]
   const catalogs = {}
-  for (const region of regions) catalogs[region] = new WorkBuddyCatalog(region)
+  for (const region of regions) {
+    const catalog = new WorkBuddyCatalog(region)
+    // 先用上次成功拉到的实时目录（保留推理档位/倍率等元数据），刷新成功后再覆盖；
+    // 升级后首次运行没有缓存文件时，从现有模型规则还原目录行。
+    const cached = readCachedCatalog(region) ?? catalogRowsFromProviderRules(region)
+    if (cached !== undefined) {
+      try { catalog.set(cached, 'upstream') } catch { /* 缓存坏了退回静态兜底 */ }
+    }
+    catalogs[region] = catalog
+  }
   let lastSync = 0
 
   /** 跟着活动区走：有活动区就先只给那一区，避免跨区混排模型。 */
@@ -362,7 +459,30 @@ function createAggregateCatalog(store, logger, scope) {
     try {
       const roster = await client.fetchModels(credential, signal, [])
       const rows = Array.isArray(roster) ? roster : (roster?.models ?? [])
-      if (rows.length > 0) facade.set(rows)
+      const degraded = !Array.isArray(roster) && roster?.degraded !== undefined ? roster.degraded : undefined
+      if (rows.length > 0) {
+        const matched = regionOf(String(credential.domain ?? ''))
+        const cacheRegion = scope ?? (catalogs[matched] !== undefined ? matched : regions[0])
+        let finalRows = rows
+        if (degraded !== undefined && cacheRegion !== undefined) {
+          // 上游两个通道只成功了一个（降级回答）：把本地缓存/现有目录里缺的行补回来，
+          // 避免一次通道抖动把供应商模型列表和推理规则缩水。
+          const cached = readCachedCatalog(cacheRegion) ?? (() => {
+            try { return catalogs[cacheRegion]?.current?.() ?? [] } catch { return [] }
+          })()
+          const byId = new Map(rows.map(row => [row?.id, row]).filter(([id]) => typeof id === 'string' && id !== ''))
+          let added = 0
+          for (const row of cached) {
+            if (!row || typeof row.id !== 'string' || byId.has(row.id)) continue
+            byId.set(row.id, row)
+            added += 1
+          }
+          if (added > 0) finalRows = [...byId.values()]
+          logger.warn(`workbuddy: ${cacheRegion} 模型目录降级（缺 ${degraded.missing}），已用本地缓存补齐 ${added} 条 -> ${finalRows.length} 条`)
+        }
+        facade.set(finalRows)
+        if (cacheRegion !== undefined) writeCachedCatalog(cacheRegion, finalRows)
+      }
       return facade.current()
     } catch (error) {
       logger.warn(`workbuddy: 刷新模型目录失败 ${error?.message ?? error}`)
@@ -670,29 +790,44 @@ export async function ensureShimDaemon(options = {}) {
 
   const expectedSignature = computeEnvSignature()
   const signatureMatches = (state) => state?.envSignature === expectedSignature
+  const validSecret = value => typeof value === 'string' && value.length >= 16
+  const ruleSecret = (() => {
+    try { return readProviderRule({ region })?.config?.access?.apiKey } catch { return undefined }
+  })()
+  const secretMatchesRule = (value) => !validSecret(ruleSecret) || value === ruleSecret
+  const stopDaemon = async (pid) => {
+    if (!Number.isInteger(pid)) return
+    try { process.kill(pid) } catch { /* 已退出 */ }
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      let alive = false
+      try { process.kill(pid, 0); alive = true } catch { alive = false }
+      if (!alive) break
+      await sleep(150)
+    }
+    await sleep(250)
+  }
   let preferredPort
   let preferredSecret
   const existing = readState(stateFile)
   if (existing) {
     const healthy = await probeHealth(existing.port, existing.secret)
-    if (healthy && signatureMatches(existing)) return reuse(existing)
+    if (healthy && signatureMatches(existing) && secretMatchesRule(existing.secret)) {
+      // 正常复用：顺手补齐持久化密钥文件，供下次状态丢失时沿用。
+      if (validSecret(existing.secret)) persistSecret(region, existing.secret)
+      return reuse(existing)
+    }
     // 注意 state.port 是兼容代理的对外端口，state.shimPort 才是引擎端点端口；
     // 重启时优先复用引擎端口，避免把引擎端点绑到原代理端口上。
     preferredPort = Number.isInteger(existing.shimPort) && existing.shimPort > 0 ? existing.shimPort : undefined
     preferredSecret = existing.secret
     if (healthy) {
-      // 插件级环境配置（userConfig/env）变了：重启守护进程让新配置生效，
-      // 优先复用原端口与密钥，provider_config 里的 baseUrl / apiKey 不用改。
-      logger.info(`workbuddy: ${spec.label} 配置已变化，重启 shim 守护进程`)
-      try { process.kill(existing.pid) } catch { /* 已退出 */ }
-      const deadline = Date.now() + 5000
-      while (Date.now() < deadline) {
-        let alive = false
-        try { process.kill(existing.pid, 0); alive = true } catch { alive = false }
-        if (!alive) break
-        await sleep(150)
-      }
-      await sleep(250)
+      // 插件级环境配置（userConfig/env）变了，或密钥与 provider_config 里的不一致：
+      // 重启守护进程；优先复用原端口并采用 provider_config 的 apiKey（ZCode 可能已缓存）。
+      logger.info(healthy && !secretMatchesRule(existing.secret)
+        ? `workbuddy: ${spec.label} 密钥与 provider 配置不一致，重启 shim 守护进程`
+        : `workbuddy: ${spec.label} 配置已变化，重启 shim 守护进程`)
+      await stopDaemon(existing.pid)
       clearState(stateFile)
     }
   }
@@ -702,16 +837,27 @@ export async function ensureShimDaemon(options = {}) {
   if (release === undefined) logger.warn(`workbuddy: ${spec.label} 获取启动锁超时，仍尝试拉起守护进程`)
   try {
     // 等锁期间别的会话可能已经把守护拉起来并写好状态文件。
-    const again = readState(stateFile)
-    if (again && await probeHealth(again.port, again.secret) && signatureMatches(again)) return reuse(again)
+    let again = readState(stateFile)
+    if (again && await probeHealth(again.port, again.secret) && signatureMatches(again) && secretMatchesRule(again.secret)) {
+      if (validSecret(again.secret)) persistSecret(region, again.secret)
+      return reuse(again)
+    }
+    if (again && await probeHealth(again.port, again.secret)) {
+      // 并发启动留下的旧密钥实例：停掉后按 provider_config 的密钥重启。
+      await stopDaemon(again.pid)
+      clearState(stateFile)
+      again = undefined
+    }
 
     if (preferredPort === undefined && again !== undefined) {
       preferredPort = Number.isInteger(again.shimPort) && again.shimPort > 0 ? again.shimPort : undefined
       preferredSecret = again.secret
     }
-    const secret = preferredSecret && preferredSecret.length >= 16
-      ? preferredSecret
-      : again?.secret && again.secret.length >= 16 ? again.secret : randomSecret()
+    // 密钥必须稳定：provider_config 里已经写着的 apiKey（ZCode 可能已缓存在内存里）
+    // 优先沿用；其次状态文件、持久化密钥文件；都没有才生成新的并落盘。
+    const stableSecret = [ruleSecret, again?.secret, preferredSecret, readStoredSecret(region)].find(validSecret)
+    const secret = stableSecret ?? randomSecret()
+    persistSecret(region, secret)
     // 先抹掉旧状态：否则轮询会把上一次的端口当成本次的结果。
     clearState(stateFile)
 

@@ -115,7 +115,7 @@ export async function runGrowthBatch(engine, region, cap, targets) {
 }
 
 /** 一次后台 tick（导出供测试/手动触发；永不抛出）。 */
-export async function runAutoTick(engine, region, state, logger) {
+export async function runAutoTick(engine, region, state, logger, options = {}) {
   const store = regionStore(engine, region)
   if (!store) return
   const now = Date.now()
@@ -149,14 +149,26 @@ export async function runAutoTick(engine, region, state, logger) {
   }
 
   // 2.5) 定时只读刷新模型目录/倍率（不花积分，不增删账号）。
+  // 默认每 modelRefreshMinutes（10 分钟）同步一次最新模型列表；尚未拿到过实时目录时
+  // 每分钟重试一次，避免冷启动时一次网络失败后长期停留在静态兜底目录。
   if (getSetting('autoRefreshMultipliers') === true && typeof engine?.catalog?.refresh === 'function') {
     const hours = Number(getSetting('multiplierRefreshHours')) || 6
-    const intervalMs = Math.max(1, hours) * 60 * 60_000
+    const multiplierMs = Math.max(1, hours) * 60 * 60_000
+    const minutes = Math.max(1, Number(getSetting('modelRefreshMinutes')) || 10)
+    const modelMs = minutes * 60_000
+    let intervalMs = Math.min(multiplierMs, modelMs)
+    let hasLive = false
+    try { hasLive = engine?.catalog?.hasLiveRoster?.() === true } catch { hasLive = false }
+    if (!hasLive) intervalMs = Math.min(intervalMs, 60_000)
     if (now - (state.lastCatalogRefreshAt ?? 0) >= intervalMs) {
       state.lastCatalogRefreshAt = now
       try {
-        await engine.catalog.refresh(engine.client)
+        if (typeof options.refreshCatalog === 'function') await options.refreshCatalog()
+        else await engine.catalog.refresh(engine.client)
         logger?.info?.(`workbuddy: 定时刷新模型目录完成（${region}）`)
+        try { await options.onCatalogRefreshed?.() } catch (error) {
+          logger?.warn?.(`workbuddy: 同步模型目录到 provider 失败（${region}）${error?.message ?? error}`)
+        }
       } catch (error) {
         logger?.warn?.(`workbuddy: 定时刷新模型目录失败（${region}）${error?.message ?? error}`)
       }
@@ -186,14 +198,14 @@ export async function runAutoTick(engine, region, state, logger) {
 }
 
 /** 在 shim 守护进程里启动后台自动任务；返回停止函数。 */
-export function startAutoTasks({ engine, region, logger } = {}) {
+export function startAutoTasks({ engine, region, logger, refreshCatalog, onCatalogRefreshed } = {}) {
   const state = { lastCredentialAt: 0, lastCatalogRefreshAt: Date.now(), running: false }
   let stopped = false
   const tick = async () => {
     if (stopped || state.running) return
     state.running = true
     try {
-      await runAutoTick(engine, region, state, logger)
+      await runAutoTick(engine, region, state, logger, { refreshCatalog, onCatalogRefreshed })
     } catch (error) {
       logger?.warn?.(`workbuddy: 自动任务 tick 失败（${region}）${error?.message ?? error}`)
     } finally {

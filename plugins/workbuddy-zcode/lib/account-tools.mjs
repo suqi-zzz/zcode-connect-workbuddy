@@ -33,6 +33,7 @@ import { busyLabel } from '../engine/busy.js'
 import { claimableBenefits, benefitOf, WORKBUDDY_BENEFIT_TITLES } from '../engine/benefits.js'
 import { imageDefaultFor } from '../engine/native-modality.js'
 import { effectiveModelFlags } from './model-rules.mjs'
+import { syncRegionArtifacts } from './region-sync.mjs'
 import { selectPromoBadge, selectPromoMultiplier } from '../engine/promo.js'
 import { isReadOnlyCredentialError, WorkBuddyReadOnlyCredentialError } from '../engine/auth.js'
 
@@ -138,7 +139,15 @@ export function accountTools(engines, options = {}) {
       const region = regionOf(args)
       const { engine, credential } = await credentialOf(engines, region)
       let rows = engine.catalog.current()
-      try { await engine.catalog.refresh(engine.client, exec?.signal); rows = engine.catalog.current() } catch { /* 用缓存 */ }
+      try {
+        await engine.catalog.refresh(engine.client, exec?.signal)
+        rows = engine.catalog.current()
+        // 实时目录变化后顺手同步到 provider（模型列表与推理档位等规则立即更新）。
+        const state = readState(regionSpec(region).stateFile)
+        if (state && rows.length > 0 && engine.catalog.hasLiveRoster() === true) {
+          syncRegionArtifacts({ region, port: state.port, secret: state.secret, rows })
+        }
+      } catch { /* 用缓存 */ }
       const now = Date.now()
       let levels
       if (args?.busy === true && region === 'cn') {

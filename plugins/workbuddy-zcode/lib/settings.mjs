@@ -287,6 +287,10 @@ export const SETTING_META = {
     type: 'number', env: 'WORKBUDDY_MULTIPLIER_REFRESH_HOURS', default: 6, choices: [1, 3, 6, 12, 24],
     title: '倍率刷新周期（小时）', description: '1/3/6/12/24 小时；默认 6 小时。',
   },
+  modelRefreshMinutes: {
+    type: 'number', env: 'WORKBUDDY_MODEL_REFRESH_MINUTES', default: 10, min: 1,
+    title: '模型目录刷新周期（分钟）', description: '定时从上游拉取最新模型列表并更新供应商模型与规则；默认 10 分钟（打开模型选择器时也会按需刷新）。',
+  },
 
   deviceTokenTtlMs: {
     type: 'number', env: 'WORKBUDDY_DEVICE_TOKEN_TTL_MS', default: 300000, min: 1000,

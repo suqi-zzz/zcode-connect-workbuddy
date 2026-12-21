@@ -33,7 +33,7 @@ description: 用本机 WorkBuddy 登录态（国内版与国际版两个供应�
 | 账号 | `workbuddy_batch_checkin` | 该区全部账号批量签到（仅国内版） | 领取奖励 |
 | 账号 | `workbuddy_batch_test` | 该区每个账号发一次模型探测 | **是** |
 | 账号 | `workbuddy_growth` | 手动成长任务：`redeem` 兑换 / `activity` 点亮今日活跃 | activity 少量 |
-| 设置 | `workbuddy_settings` | 读取/修改设置（59 项：媒体授权、自动刷新、自动签到、成长任务、积分安全线、账号池、搜索/会话/CLI/设备选项等） | 否 |
+| 设置 | `workbuddy_settings` | 读取/修改设置（60 项：媒体授权、自动刷新、自动签到、成长任务、积分安全线、账号池、搜索/会话/CLI/设备选项等） | 否 |
 | 账号 | `workbuddy_oauth_start` / `workbuddy_oauth_poll` | 浏览器 OAuth 登录某区（返回链接，轮询保存为可续期插件账号） | 否 |
 | 账号 | `workbuddy_export_accounts` / `workbuddy_import_accounts` | 导出凭据到本地文件 / 预览或导入 transfer 文件（导入为只读） | 否 |
 | 账号 | `workbuddy_remove_account` / `workbuddy_logout` | 移除账号 / 清除插件凭据副本（需 `confirm=true`，不动桌面端登录） | 否 |

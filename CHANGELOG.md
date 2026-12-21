@@ -2,6 +2,20 @@
 
 本项目遵循语义化版本。历史记录对应 ZCode 版 `workbuddy-zcode` 的迭代。
 
+## 1.7.0 (2026-12-21)
+
+### Fixes
+
+- **新装/无模型 ZCode 自动添加供应商**：provider_config 的读-改-写改为跨进程文件锁串行化，避免国内版/国际版初始化并发写时互相覆盖导致供应商或规则丢失；原子写增加 Windows EPERM/EBUSY 重试。启动时先完成 provider 登记，不再等待慢目录刷新。
+- **修复使用时报 401「missing or invalid Authorization bearer」**：每区密钥持久化到 `secret.<region>`；daemon 重启/状态丢失时优先沿用 provider_config 里已有的 apiKey（ZCode 可能已缓存在内存），并检测密钥不一致时自动对齐重启。真实密钥不再因随机重置而失配。
+- **国际版模型可选推理等级**：实时目录刷新成功后自动重新生成模型规则；兜底快照行缺元数据时保留已有实时规则（不再把推理档位冲成 `default`）；支持上游单数 `effort` 形态的档位归一化。
+
+### Features
+
+- **实时模型列表自动同步**：守护进程定时（默认 10 分钟，`modelRefreshMinutes` 可配）及收到 `/v1/models` 请求时按需刷新上游目录；成功后自动更新 provider 的 `personalModelIds` / `modelOrder` 与模型规则（新增模型自动加入、下线模型清理）。
+- **目录本地缓存**：最近一次成功拉取的实时目录（含推理档位、倍率、多模态等元数据）缓存到 `catalog.<region>.json`，网络慢或失败时沿用缓存并继续重试（未拿到过实时目录时每分钟重试）。
+- 新增设置 `modelRefreshMinutes`（默认 10 分钟），设置总数 60 项。
+
 ## 1.6.1 (2026-12-19)
 
 ### Fixes

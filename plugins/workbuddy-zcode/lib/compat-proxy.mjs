@@ -165,7 +165,7 @@ function readBody(req) {
   })
 }
 
-export function createCompatProxy({ targetBase, logger }) {
+export function createCompatProxy({ targetBase, logger, onModelsRequest }) {
   const target = targetBase.replace(/\/$/, '')
   const log = logger ?? { info() {}, warn() {}, error() {} }
 
@@ -195,6 +195,11 @@ export function createCompatProxy({ targetBase, logger }) {
     const isChat = req.method === 'POST' && (path === '/v1/chat/completions' || path === '/chat/completions')
 
     if (!isChat) {
+      // ZCode 读取 /v1/models（或别名 /models）时通知守护进程按需刷新真实目录，
+      // 刷新完成后自动回写 provider_config，选择器随即拿到上游最新模型。
+      if (req.method === 'GET' && (path === '/v1/models' || path === '/models') && typeof onModelsRequest === 'function') {
+        try { void Promise.resolve(onModelsRequest()).catch(() => {}) } catch { /* 触发失败不影响本次透传 */ }
+      }
       // 透传：/v1/models、/healthz 等。流式响应直接 pipe。
       const init = { method: req.method, headers: forwardHeaders(req.headers) }
       if (req.method !== 'GET' && req.method !== 'HEAD') init.body = await readBody(req)

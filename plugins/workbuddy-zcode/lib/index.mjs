@@ -21,19 +21,18 @@ import {
   TOOL_NAMES, STATE_FILE, DAEMON_LOG, STATE_DIR, REGIONS, regionSpec, mediaToolEnabled,
 } from './workbuddy.mjs'
 import {
-  syncProvider, readProviderRule, removeProvider, purgeLegacyProviders, readSelection, PROVIDER_CONFIG_PATH,
+  readProviderRule, removeProvider, purgeLegacyProviders, PROVIDER_CONFIG_PATH,
 } from './provider-sync.mjs'
-import { syncModelRules, removeModelRules, readManualModelRules } from './model-rules.mjs'
+import { removeModelRules } from './model-rules.mjs'
+import { syncRegionArtifacts, resolveEnabledModelIds } from './region-sync.mjs'
 import { accountTools } from './account-tools.mjs'
 import { extraAccountTools } from './account-extra.mjs'
 import { cliTools, cliBridgeToolEnabled } from './cli-tool.mjs'
 import { renderPanelHtml } from './panel.mjs'
 import { describeSettings } from './settings.mjs'
 import { accountRowUsable } from './account-runtime.mjs'
-import { imageDefaultFor } from '../engine/native-modality.js'
-import { offDefaultFor, offRefused } from '../engine/off-thinking.js'
 
-const VERSION = '1.6.1'
+const VERSION = '1.7.0'
 const SERVER_NAME = 'workbuddy-zcode'
 // ZCode 的 ui.surfaces 校验要求 resourceUri 必须以 ui:// 开头（否则整条 surface 被丢弃）。
 const STATUS_RESOURCE_URI = 'ui://workbuddy/status'
@@ -283,16 +282,16 @@ async function initRegionProviders(engines) {
       return
     }
 
-    // 目录刷新与守护进程启动并行：目录慢（或失败）不拖慢守护进程就绪。
-    const catalogTask = (async () => {
+    // 目录刷新在后台进行，不阻塞守护进程与 provider 登记：首装/新环境时 provider
+    // 必须尽快出现（缓存里的上次实时目录会立即使用；慢刷新完成后守护进程会自动再同步）。
+    const refreshPromise = (async () => {
       try {
-        await Promise.race([regional.catalog.refresh(regional.client), sleep(12_000)])
+        await regional.catalog.refresh(regional.client)
       } catch (error) {
         log.warn(`${spec.label}：模型目录刷新失败 ${error?.message ?? error}`)
       }
-      const rows = regional.catalog.current().map(row => row.id).filter(Boolean)
-      log.info(`${spec.label}：模型目录 ${rows.length} 条${regional.catalog.hasLiveRoster() ? '（远端）' : '（本地兜底）'}`)
-      return rows
+      const count = regional.catalog.current().length
+      log.info(`${spec.label}：模型目录 ${count} 条${regional.catalog.hasLiveRoster() ? '（远端）' : '（本地兜底）'}`)
     })()
 
     let daemon
@@ -301,75 +300,51 @@ async function initRegionProviders(engines) {
     } catch (error) {
       log.error(`${spec.label}：shim 守护进程启动异常 ${error?.message ?? error}`)
     }
-    const modelIds = await catalogTask
-
     if (!daemon) {
       log.error(`${spec.label}：shim 没起来，跳过 provider 写入（避免写入一个连不上的地址）`)
       return
     }
 
-    // 以守护进程实际能服务的清单为准：MCP 进程内的目录刷新可能慢一步而落在本地
-    // 兜底上，而守护进程自己拉到的是远端目录——两边不一致时下拉里会少模型。
-    let ids = modelIds
-    let ruleRows = []
-    let rulePool = modelIds
-    const buildRuleRows = () => {
-      const servedSet = new Set(rulePool)
-      return regional.catalog.current()
-        .filter(row => row?.id && servedSet.has(row.id))
-        .map(row => ({ ...row, supportsImage: imageDefaultFor(row), allowOff: offDefaultFor(row) && !offRefused(row.id) }))
-    }
+    // 给目录刷新最多 3 秒；超时就用当前目录（缓存/兜底）先完成登记。
+    await Promise.race([refreshPromise, sleep(3000)])
+
+    // 以守护进程实际能服务的清单为准（防止守护进程已拉到新目录而宿主进程还在兜底）。
+    let pool = regional.catalog.current().map(row => row?.id).filter(Boolean)
     try {
       const res = await fetch(`${daemon.baseUrl}/v1/models`, {
         headers: { Authorization: `Bearer ${daemon.secret}` },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(3000),
       })
       const json = await res.json()
       const served = Array.isArray(json?.data) ? json.data.map(row => row?.id).filter(Boolean) : []
-      const pool = served.length > 0 ? served : ids
-      rulePool = pool
-      // 用户通过 workbuddy_set_models 显式勾选过子集时保留它（只取当前仍被上游提供的）；
-      // 没勾选过（all=true 或无标记）就用守护进程的全量清单，上游新增模型会自动加入。
-      const configured = readSelection({ region }) ?? []
-      if (configured.length > 0) {
-        const poolSet = new Set(pool)
-        const kept = configured.filter(id => poolSet.has(id))
-        ids = kept.length > 0 ? kept : pool
-      } else {
-        ids = pool
-      }
-      // 模型规则只给「守护进程真的在服务」的模型写；元数据取进程内目录（含推理档位/看图核验）。
-      ruleRows = buildRuleRows()
-      if (ruleRows.length < pool.length) {
-        const produced = new Set(ruleRows.map(row => row.id))
-        const haveRule = new Set(readManualModelRules({ region }).map(rule => rule.modelId))
-        const uncovered = pool.filter(id => !produced.has(id) && !haveRule.has(id))
-        if (uncovered.length > 0) {
-          // 只有「缺元数据且没有旧规则可保留」的模型才再拉一次目录（限时）。
-          try { await Promise.race([regional.catalog.refresh(regional.client), sleep(8000)]) } catch { /* ignore */ }
-          ruleRows = buildRuleRows()
-        }
-      }
+      if (served.length > 0) pool = served
     } catch (error) {
       log.warn(`${spec.label}：读取守护进程模型清单失败，沿用进程内目录 ${error?.message ?? error}`)
     }
-    // 用户用 workbuddy_set_region 关掉的区，重启后不能被这里悄悄打开。
-    const enabled = readProviderRule({ region })?.enabled ?? true
+
+    // syncRegionArtifacts 内部带跨进程锁并统一更新 provider + 模型规则；
+    // 兜底目录缺元数据时 model-rules 会保留已有的实时规则（避免把推理档位冲成 default）。
     try {
-      const result = syncProvider({ region, port: daemon.port, secret: daemon.secret, modelIds: ids, enabled })
-      log.info(result.changed
-        ? `${spec.label}：provider 已写入 ${result.path}（${ids.length} 条模型）${result.backupPath ? `（备份 ${result.backupPath}）` : ''}`
-        : `${spec.label}：provider 配置已是最新，未改动`)
+      const result = syncRegionArtifacts({
+        region,
+        port: daemon.port,
+        secret: daemon.secret,
+        rows: regional.catalog.current().length > 0 ? regional.catalog.current() : pool.map(id => ({ id })),
+        modelIds: resolveEnabledModelIds(region, pool),
+        isLive: regional.catalog.hasLiveRoster() === true,
+        keepModelIds: pool,
+      })
+      if (result.skipped) {
+        log.warn(`${spec.label}：跳过 provider 写入（${result.skipped}）`)
+      } else {
+        log.info(
+          `${spec.label}：provider 与模型规则已同步（${result.ids.length} 个模型`
+          + `${result.ruleCount !== undefined ? `，规则 ${result.ruleCount} 条` : ''}`
+          + `${result.providerChanged ? '，provider 已更新' : ''}${result.rulesChanged ? '，模型规则已更新' : ''}）`,
+        )
+      }
     } catch (error) {
-      log.error(`${spec.label}：provider 写入失败 ${error?.message ?? error}`)
-    }
-    try {
-      const result = syncModelRules({ region, rows: ruleRows, keepModelIds: rulePool })
-      log.info(result.changed
-        ? `${spec.label}：模型规则已写入（${result.count} 条：上下文/看图/推理档位/最大输出）`
-        : `${spec.label}：模型规则已是最新（${result.count} 条）`)
-    } catch (error) {
-      log.error(`${spec.label}：模型规则写入失败 ${error?.message ?? error}`)
+      log.error(`${spec.label}：provider / 模型规则写入失败 ${error?.message ?? error}`)
     }
   }))
 }

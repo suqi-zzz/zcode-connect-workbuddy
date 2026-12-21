@@ -24,6 +24,7 @@ import {
   pickNextAccountCredential, markAccountFailure, recordObservedModel,
 } from './account-runtime.mjs'
 import { startAutoTasks } from './auto-tasks.mjs'
+import { syncRegionArtifacts } from './region-sync.mjs'
 
 function parseArgs(argv) {
   const out = {}
@@ -108,9 +109,58 @@ async function main() {
     logger.info(`workbuddy-daemon[${region}]: 登录态 domain=${engine.domain ?? '?'}`)
   }
 
+  // 目录刷新与 provider 同步：刷新成功后用最新真实目录更新 provider_config 的
+  // 模型列表与模型规则（定时/打开模型选择器按需触发，均走同一个并发保护）。
+  let publicPort
+  let refreshInFlight
+  let syncingProvider = false
+  let lastRefreshAttemptAt = Date.now()
+  const syncCatalogToProvider = async (reason = '') => {
+    if (!engine.loggedIn || publicPort === undefined || syncingProvider) return
+    let live = false
+    try { live = engine.catalog.hasLiveRoster() === true } catch { live = false }
+    if (!live) return
+    const rows = engine.catalog.current()
+    if (!Array.isArray(rows) || rows.length === 0) return
+    syncingProvider = true
+    try {
+      const result = syncRegionArtifacts({ region, port: publicPort, secret, rows })
+      if (!result.skipped && (result.providerChanged || result.rulesChanged)) {
+        logger.info(`workbuddy-daemon[${region}]: 模型目录已同步到供应商（${result.ids.length} 个模型${result.rulesChanged ? `，规则 ${result.ruleCount} 条` : ''}）${reason ? `，触发：${reason}` : ''}`)
+      }
+      return result
+    } catch (error) {
+      logger.warn(`workbuddy-daemon[${region}]: 同步模型目录到供应商失败 ${error?.message ?? error}`)
+    } finally {
+      syncingProvider = false
+    }
+  }
+  const refreshCatalogAndSync = () => {
+    if (refreshInFlight !== undefined) return refreshInFlight
+    refreshInFlight = (async () => {
+      try {
+        await engine.catalog.refresh(engine.client)
+      } finally {
+        lastRefreshAttemptAt = Date.now()
+      }
+      await syncCatalogToProvider('refresh')
+    })().finally(() => { refreshInFlight = undefined })
+    return refreshInFlight
+  }
+  const requestCatalogRefresh = () => {
+    if (refreshInFlight !== undefined) return
+    const minutes = Math.max(1, Number(getSetting('modelRefreshMinutes')) || 10)
+    const minGapMs = Math.min(60_000, minutes * 60_000)
+    if (Date.now() - lastRefreshAttemptAt < minGapMs) return
+    lastRefreshAttemptAt = Date.now()
+    void refreshCatalogAndSync().catch((error) => {
+      logger.warn(`workbuddy-daemon[${region}]: 按需刷新模型目录失败 ${error?.message ?? error}`)
+    })
+  }
+
   // 拉一次真实模型目录；最多等 6 秒，超时先起服务、刷新在后台继续——
   // 目录接口偶尔很慢，不能让它拖住状态文件写入（父进程靠它判定就绪）。
-  const catalogRefresh = engine.catalog.refresh(engine.client).catch(() => {})
+  const catalogRefresh = refreshCatalogAndSync().catch(() => {})
   await Promise.race([catalogRefresh, new Promise(resolve => setTimeout(resolve, 6000))])
 
   // 请求级开关：来自 settings.json / 环境变量（含 manifest userConfig 映射）。
@@ -225,13 +275,13 @@ async function main() {
   logger.info(`workbuddy-daemon[${region}]: 引擎端点就绪 ${shimUrl}`)
 
   // 对外暴露代理，provider 指向它：非流式请求由它聚合。
-  proxy = createCompatProxy({ targetBase: shimUrl, logger })
+  proxy = createCompatProxy({ targetBase: shimUrl, logger, onModelsRequest: requestCatalogRefresh })
   const proxyPort = await proxy.listen(spec.proxyCandidates)
   if (proxyPort === undefined) {
     // 代理起不来就退回直连 shim：流式仍可用，非流式会退化成 SSE。
     logger.error(`workbuddy-daemon[${region}]: 兼容代理没能监听，退回直连 shim（非流式请求会失败）`)
   }
-  const publicPort = proxyPort ?? shimPort
+  publicPort = proxyPort ?? shimPort
   const publicUrl = `http://127.0.0.1:${publicPort}`
   logger.info(`workbuddy-daemon[${region}]: 对外端点 ${publicUrl}${proxyPort === undefined ? '（无代理）' : ''}`)
 
@@ -249,7 +299,12 @@ async function main() {
   }, stateFile)
 
   logger.info(`workbuddy-daemon[${region}]: 状态已写入 ${stateFile}`)
-  stopAutoTasks = startAutoTasks({ engine, region, logger })
+  // 初始目录刷新若在代理就绪前已经完成，这里补一次同步；慢刷新则由刷新流程自己同步。
+  void syncCatalogToProvider('startup')
+  stopAutoTasks = startAutoTasks({
+    engine, region, logger,
+    refreshCatalog: refreshCatalogAndSync,
+  })
 }
 
 main().catch((error) => {
