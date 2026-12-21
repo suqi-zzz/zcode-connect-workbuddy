@@ -1,6 +1,6 @@
 {
   "name": "workbuddy-zcode",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "WorkBuddy 登录态接入 ZCode：模型 provider、生图、生视频、联网搜索、状态面板。",
   "description_i18n": {
     "en": "Use the local WorkBuddy login in ZCode: OpenAI-compatible model provider, image generation, video generation, web search and a status panel.",
@@ -15,10 +15,8 @@
   "mcpServers": {
     "workbuddy": {
       "type": "stdio",
-      "command": "D:\\Program Files\\ZCode\\ZCode.exe",
+      "command": "node",
       "args": [
-        "D:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs",
-        "__zcode-plugin-host",
         "${ZCODE_PLUGIN_ROOT}/lib/index.mjs"
       ],
       "cwd": "${ZCODE_PROJECT_DIR}",

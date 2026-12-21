@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本。历史记录对应 ZCode 版 `workbuddy-zcode` 的迭代。
 
+## 1.7.1 (2026-12-21)
+
+### Fixes
+
+- **修复换一台电脑安装后供应商不出现、插件面板「打开」按钮无法打开**：manifest 的 MCP 启动命令原先硬编码了 `D:\Program Files\ZCode\ZCode.exe` 与 `resources/glm/zcode.cjs`，ZCode 安装路径不同的机器上插件宿主根本启动不了（因此 provider 不会登记、MCP App 也连不上）。现改为第三方插件规范写法：`command: "node"`、`args: ["${ZCODE_PLUGIN_ROOT}/lib/index.mjs"]`（ZCode 自带 node 回退运行时，不依赖 ZCode 安装位置）。
+
 ## 1.7.0 (2026-12-21)
 
 ### Fixes

@@ -1,10 +1,11 @@
 /**
  * ZCode 插件宿主入口。
  *
- * ZCode 用一个专门的命令拉起本文件：
- *   ZCode.exe zcode.cjs __zcode-plugin-host <本文件绝对路径>
- * 它的实现（在 zcode.cjs 里核实过）是 `import(pathToFileURL(path))` 然后要求
- * 模块导出 `main` 函数并 `await main()`。所以这里的契约只有一个：导出 main。
+ * ZCode 拉起本文件有两种方式（manifest 用第二种，便携、不依赖 ZCode 安装路径）：
+ *   1. ZCode.exe zcode.cjs __zcode-plugin-host <本文件绝对路径>（官方插件路径）
+ *   2. node <本文件绝对路径>（第三方插件规范；ZCode 提供 node 回退运行时）
+ * 第一种实现是 import() 后要求模块导出 main 并 await main()；第二种由本文件末尾的
+ * 直接运行检测自动调用 main()。所以契约是：导出 main，同时支持直接运行。
  *
  * main 里做四件事：
  *   1. 装引擎，探一次登录态；
@@ -12,7 +13,8 @@
  *   3. 把 shim 注册成 ZCode 的 provider（写 provider_config.json，先备份）；
  *   4. 起 MCP stdio，把那三个工具暴露给 ZCode。
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { basename, join } from 'node:path'
 
 import { createMcpServer } from './mcp-server.mjs'
@@ -32,7 +34,7 @@ import { renderPanelHtml } from './panel.mjs'
 import { describeSettings } from './settings.mjs'
 import { accountRowUsable } from './account-runtime.mjs'
 
-const VERSION = '1.7.0'
+const VERSION = '1.7.1'
 const SERVER_NAME = 'workbuddy-zcode'
 // ZCode 的 ui.surfaces 校验要求 resourceUri 必须以 ui:// 开头（否则整条 surface 被丢弃）。
 const STATUS_RESOURCE_URI = 'ui://workbuddy/status'
@@ -426,6 +428,25 @@ export async function main() {
 
   // 不主动退出：ZCode 要的是一条常连的 stdio。stdin 关闭时 createMcpServer 会自己结束。
   await new Promise(() => {})
+}
+
+/** 是否以 `node index.mjs` 直接启动（而不是被插件宿主 import 后调用 main）。 */
+function invokedDirectly() {
+  try {
+    if (typeof process.argv[1] !== 'string' || process.argv[1] === '') return false
+    const entry = realpathSync(process.argv[1])
+    const self = realpathSync(fileURLToPath(import.meta.url))
+    return process.platform === 'win32'
+      ? entry.toLowerCase() === self.toLowerCase()
+      : entry === self
+  } catch { return false }
+}
+
+if (invokedDirectly()) {
+  void main().catch((error) => {
+    log.error(`插件入口异常退出 ${error?.stack ?? error}`)
+    process.exitCode = 1
+  })
 }
 
 export { removeProvider, removeModelRules, existsSync }
