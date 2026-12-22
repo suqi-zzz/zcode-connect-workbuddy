@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本。历史记录对应 ZCode 版 `workbuddy-zcode` 的迭代。
 
+## 1.7.5 (2026-12-22)
+
+### Fixes
+
+- **修复全新 ZCode 下 provider_config.json 被 ZCode 整份拒收**：`emptyConfig()` 曾给 `config.providerConfigRules` 写入 `templateRules: []`，而 ZCode 个人配置 schema 对个人 provider 配置是 strict 的，只允许 `providerRules`；多一个键会令 ZCode 解析整份个人配置失败并回退为空配置，所有个人供应商（含 WorkBuddy）在 ZCode 里都不可见。现在 `emptyConfig()` 与所有写入函数（`syncProvider` / `removeProvider` / `purgeLegacyProviders` / `syncModelRules` / `removeModelRules`）都只写 `providerRules` 与 `{providerModelRules, manualProviderModelRules}`，并在发现旧文件含多余键时自动清理重写；`register-provider.mjs` 引导后同样生成严格合法的个人配置。
+
 ## 1.7.4 (2026-12-22)
 
 ### Features

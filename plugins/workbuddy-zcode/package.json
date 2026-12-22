@@ -1,6 +1,6 @@
 {
   "name": "workbuddy-zcode",
-  "version": "1.7.4",
+  "version": "1.7.5",
   "private": true,
   "type": "module",
   "description": "WorkBuddy 登录态接入 ZCode：双区模型 provider、生图、生视频、联网搜索、账号运维与状态面板",

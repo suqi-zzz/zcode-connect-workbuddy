@@ -68,7 +68,7 @@ function emptyConfig() {
     schemaVersion: 1,
     config: {
       providerOrder: [],
-      providerConfigRules: { templateRules: [], providerRules: [] },
+      providerConfigRules: { providerRules: [] },
       modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
     },
   }
@@ -179,22 +179,24 @@ export function syncProvider({ region = 'cn', port, secret, modelIds, enabled = 
     const existing = readJSON(path) ?? emptyConfig()
 
     const config = existing.config ?? emptyConfig().config
-    const rules = config.providerConfigRules ?? { templateRules: [], providerRules: [] }
-    const list = Array.isArray(rules.providerRules) ? rules.providerRules : []
+    const rawRules = config.providerConfigRules && typeof config.providerConfigRules === 'object' ? config.providerConfigRules : {}
+    const list = Array.isArray(rawRules.providerRules) ? rawRules.providerRules : []
+    // ZCode 个人配置 schema 对 providerConfigRules 是 strict：只允许 providerRules。
+    // 早期 emptyConfig 曾写入 templateRules:[]，会导致 ZCode 解析整份个人配置失败、所有供应商不可见。
+    const needsShapeFix = Object.keys(rawRules).some(key => key !== 'providerRules') || !Array.isArray(rawRules.providerRules)
 
     const index = list.findIndex(row => row?.providerId === providerId)
     const before = index === -1 ? undefined : JSON.stringify(list[index])
     const after = JSON.stringify(rule)
 
-    if (before === after) {
+    if (before === after && !needsShapeFix) {
       return { path, backupPath: undefined, changed: false }
     }
 
     const next = [...list]
     if (index === -1) next.push(rule)
     else next[index] = rule
-    rules.providerRules = next
-    config.providerConfigRules = rules
+    config.providerConfigRules = { providerRules: next }
 
     const providerOrder = Array.isArray(config.providerOrder) ? [...config.providerOrder] : []
     if (!providerOrder.includes(providerId)) providerOrder.push(providerId)
@@ -221,7 +223,7 @@ export function purgeLegacyProviders({ path = PROVIDER_CONFIG_PATH } = {}) {
     const next = list.filter(row => !LEGACY_PROVIDER_IDS.includes(row?.providerId))
     if (next.length === list.length) return { changed: false }
     const backupPath = backup(path)
-    rules.providerRules = next
+    existing.config.providerConfigRules = { providerRules: next }
     existing.config.providerOrder = (existing.config.providerOrder ?? [])
       .filter(id => !LEGACY_PROVIDER_IDS.includes(id))
     writeJSONAtomic(path, existing)
@@ -243,7 +245,7 @@ export function removeProvider({ region = 'cn', path = PROVIDER_CONFIG_PATH } = 
     if (next.length === list.length) return { changed: false }
 
     const backupPath = backup(path)
-    rules.providerRules = next
+    existing.config.providerConfigRules = { providerRules: next }
     existing.config.providerOrder = (existing.config.providerOrder ?? [])
       .filter(id => id !== providerId)
     writeJSONAtomic(path, existing)

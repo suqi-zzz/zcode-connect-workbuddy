@@ -1,6 +1,6 @@
 {
   "name": "workbuddy-zcode",
-  "version": "1.7.4",
+  "version": "1.7.5",
   "description": "WorkBuddy 登录态接入 ZCode：模型 provider、生图、生视频、联网搜索、状态面板。",
   "description_i18n": {
     "en": "Use the local WorkBuddy login in ZCode: OpenAI-compatible model provider, image generation, video generation, web search and a status panel.",

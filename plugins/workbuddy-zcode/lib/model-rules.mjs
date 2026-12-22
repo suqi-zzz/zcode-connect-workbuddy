@@ -243,7 +243,10 @@ export function syncModelRules({ region = 'cn', rows = [], keepModelIds = [], pa
       copyFileSync(path, `${path}.bak-${stamp}`)
     }
     mkdirSync(dirname(path), { recursive: true })
-    modelConfig.manualProviderModelRules = next
+    existing.config.modelConfigRules = {
+      providerModelRules: Array.isArray(modelConfig.providerModelRules) ? modelConfig.providerModelRules : [],
+      manualProviderModelRules: next,
+    }
     writeJSONAtomic(path, existing)
     return { changed: true, count: merged.length, path }
   })
@@ -266,7 +269,10 @@ export function removeModelRules({ region = 'cn', path = PROVIDER_CONFIG_PATH } 
     if (!Array.isArray(manual)) return { changed: false }
     const next = manual.filter(rule => rule?.providerId !== providerId)
     if (next.length === manual.length) return { changed: false }
-    existing.config.modelConfigRules.manualProviderModelRules = next
+    existing.config.modelConfigRules = {
+      providerModelRules: Array.isArray(existing.config.modelConfigRules.providerModelRules) ? existing.config.modelConfigRules.providerModelRules : [],
+      manualProviderModelRules: next,
+    }
     writeJSONAtomic(path, existing)
     return { changed: true }
   })
