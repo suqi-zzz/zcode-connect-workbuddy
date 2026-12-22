@@ -39,6 +39,27 @@ Prerequisites: WorkBuddy desktop app installed and signed in (at least one regio
 4. **Restart ZCode** (or reload the plugin) so the provider config and model rules are written.
 5. Start a new task — the model picker now lists `WorkBuddy 国内版（本机登录态）` / `WorkBuddy 国际版（本机登录态）`.
 
+### Two installation scenarios
+
+**Case A — ZCode already has any usable model** (official plan signed in, or another custom provider configured):
+
+- After installing/updating the plugin, **restart ZCode** (or reload the plugin) and open any task/session. The plugin host starts with the session and automatically registers the WorkBuddy CN / Global providers (signed-in regions show the live catalog; unsigned regions use a static fallback catalog until you sign in or finish OAuth). No terminal command is needed.
+
+**Case B — brand-new ZCode with zero usable models** (the home screen shows "no available models" and the plugin panel cannot open):
+
+- ZCode starts third-party plugin MCP hosts per session. With no model, no session/task can be opened, so the plugin host never runs and cannot register the provider on its own. This is a ZCode host limitation.
+- Run the bundled one-shot bootstrap script once after installing plugin **1.7.6+** (it starts both shim daemons and writes the WorkBuddy providers into the provider config path ZCode actually uses — detecting `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` / `ZCODE_DATA_BASE_DIR` / `setting.json` `dataBaseDir` — then exits):
+
+```powershell
+$plugin = Get-ChildItem "$env:USERPROFILE\.zcode\cli\plugins\cache\*\workbuddy-zcode\*" -Directory |
+  Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+# Only needed when no system Node is installed (use ZCode's bundled Electron-node fallback; adjust the ZCode path)
+$env:ZCODE_NODE_FALLBACK_EXEC_PATH = 'D:\Program Files\ZCode\ZCode.exe'
+& "$env:USERPROFILE\.zcode\cli\node-fallback\v1\node.cmd" (Join-Path $plugin.FullName 'scripts\register-provider.mjs')
+```
+
+Reopen ZCode afterwards — the WorkBuddy providers and models will appear in the model picker. This bootstrap is only needed once for a zero-model ZCode; subsequent plugin updates and normal usage do not require it.
+
 Verify with the `/wb-status` command or the `workbuddy_status` tool (each region should show `loggedIn: true`, a running shim, a registered provider and its model count). You can also run from the plugin directory:
 
 ```sh
@@ -51,7 +72,7 @@ node scripts/mcp-smoke.mjs
 
 | Feature | Description |
 | --- | --- |
-| Dual providers | `workbuddy-local` / `workbuddy-global`, each with its own shim daemon and ports; unsigned regions are not registered |
+| Dual providers | `workbuddy-local` / `workbuddy-global`, each with its own shim daemon and ports; unsigned regions are pre-registered with a static fallback catalog |
 | Model rules | Reasoning levels (incl. "off"), context window, max output and image input per model |
 | Status panel | In-session MCP App console with five tabs: Overview / Accounts / Models / Settings / Diagnostics |
 | Account pool | Multi-account selection, member filter & order, credit floor, cooldown/failover, batch check-in/test, persisted probes |
@@ -60,7 +81,7 @@ node scripts/mcp-smoke.mjs
 | Web search | `workbuddy_web_search` returns a summary and source links using your WorkBuddy login |
 | Background tasks | Pre-expiry credential refresh, auto daily check-in (CN), auto growth redeem/activity, scheduled catalog refresh |
 | CLI bridge | `workbuddy_codebuddy_ask` tool + `/wb-codebuddy` command (disabled by default; requires local CodeBuddy CLI) |
-| Settings | 59 settings via panel, `workbuddy_settings` tool, `settings.json`, manifest `userConfig` and env vars |
+| Settings | 60 settings via panel, `workbuddy_settings` tool, `settings.json`, manifest `userConfig` and env vars |
 | Diagnostics | `npm run doctor` / `status` / `logout`, MCP smoke test and config validation scripts |
 
 ## Documentation

@@ -56,6 +56,7 @@ description: 用本机 WorkBuddy 登录态（国内版与国际版两个供应�
 
 ## 排障
 
+- **全新 ZCode 没有任何可用模型时**：ZCode 不会启动会话级插件宿主（插件代码从未执行），供应商不会自动出现，插件面板也可能打不开。此时让用户运行插件目录下的 `scripts/register-provider.mjs`（无系统 Node 时通过 `node-fallback\v1\node.cmd` + `ZCODE_NODE_FALLBACK_EXEC_PATH` 运行）做一次性引导；脚本会启动两区守护进程并写入 provider_config，完成后重开 ZCode 即可。
 - 某区 `shim 未运行`：provider 指向的是本机回环地址，守护进程挂了该区就全断。重开一次 ZCode 会话会重新拉起；仍不起来看 `~/.zcode/v2/workbuddy-zcode/shim-daemon.log`。
 - 某区 `provider 未登记`：多半是该区没登录（插件有意不登记未登录的区），或 `provider_config.json` 被占用；写之前会留 `.bak-<时间戳>`。
 - 国内版对外端口默认 `23219`、国际版 `23229`（引擎端口分别为 `23119`/`23129`），实际以 `state.json` / `state.global.json` 为准。
