@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本。历史记录对应 ZCode 版 `workbuddy-zcode` 的迭代。
 
+## 1.7.4 (2026-12-22)
+
+### Features
+
+- 新增一次性引导脚本 `scripts/register-provider.mjs`（`npm run bootstrap`）：在“全新 ZCode 没有任何可用模型、无法创建任务”的机器上，ZCode 不会启动会话级 MCP 插件宿主（其日志不会出现 `create_record.mcp_config` / `plugin:workbuddy-zcode`），因此包括 provider 登记在内的插件代码都不会执行。该脚本直接启动两区守护进程并写入 provider_config（已登录区用实时目录，未登录区用静态兜底列表），完成后退出（守护进程常驻），重新打开 ZCode 即可看到供应商并创建任务。
+
 ## 1.7.3 (2026-12-22)
 
 ### Fixes
