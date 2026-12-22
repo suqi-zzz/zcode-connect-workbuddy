@@ -50,7 +50,7 @@ const SIGNATURE_ENV_KEYS = [
   'WORKBUDDY_DEVICE_MODE', 'WORKBUDDY_DEVICE_SDK_ENABLED',
 ]
 /** 改插件版本时递增，确保升级后首次启动会重启旧版守护进程。 */
-const DAEMON_PROTOCOL_REVISION = 'workbuddy-zcode/1.7.2'
+const DAEMON_PROTOCOL_REVISION = 'workbuddy-zcode/1.7.3'
 export function computeEnvSignature() {
   const payload = [DAEMON_PROTOCOL_REVISION, ...SIGNATURE_ENV_KEYS.map(key => [key, process.env[key] ?? ''])]
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 24)

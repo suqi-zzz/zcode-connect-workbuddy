@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本。历史记录对应 ZCode 版 `workbuddy-zcode` 的迭代。
 
+## 1.7.3 (2026-12-22)
+
+### Fixes
+
+- **修复无系统 Node 的 Windows 上 1.7.1/1.7.2 插件宿主无法启动**：ZCode 的 node 回退（`~/.zcode/cli/node-fallback/v1/node.cmd`）是 Windows 批处理包装，直接以 `command: "node"` spawn 不会执行 `.cmd`（ChildProcess 报 ENOENT/EINVAL），因此没有安装系统 Node 的电脑升级后没有任何 `plugin:workbuddy-zcode` 连接记录、provider 不会更新。manifest 改为 `command: "cmd.exe"` + `args: ["/d", "/s", "/c", "node", "${ZCODE_PLUGIN_ROOT}\lib\index.mjs"]`，由 cmd 解析 PATH 中的 `node.cmd` 回退（有系统 Node 则走系统 Node），同时保留便携性、不依赖 ZCode 安装路径。
+
 ## 1.7.2 (2026-12-21)
 
 ### Fixes

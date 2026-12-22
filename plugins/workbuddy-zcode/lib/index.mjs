@@ -35,7 +35,7 @@ import { renderPanelHtml } from './panel.mjs'
 import { describeSettings } from './settings.mjs'
 import { accountRowUsable } from './account-runtime.mjs'
 
-const VERSION = '1.7.2'
+const VERSION = '1.7.3'
 const SERVER_NAME = 'workbuddy-zcode'
 // ZCode 的 ui.surfaces 校验要求 resourceUri 必须以 ui:// 开头（否则整条 surface 被丢弃）。
 const STATUS_RESOURCE_URI = 'ui://workbuddy/status'
