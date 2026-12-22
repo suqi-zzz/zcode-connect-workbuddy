@@ -24,8 +24,8 @@
  *
  * @module dsh-connect-workbuddy/account-pool
  */
-import { isExpiredReadOnlyOwner } from './credential-owner.js';
-import { monthlyAtRiskOf } from './credit-timing.js';
+import { isExpiredReadOnlyOwner } from "./credential-owner.js";
+import { monthlyAtRiskOf } from "./credit-timing.js";
 /**
  * How long an account stays out of the pool when the upstream stated no time.
  *

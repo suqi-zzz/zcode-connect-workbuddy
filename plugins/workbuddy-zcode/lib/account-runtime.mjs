@@ -22,6 +22,7 @@ import {
   writePoolRotation,
 } from '../engine/account-pool-store.js'
 import { outcomeOfFailure, cooldownOf, redactUpstreamText } from '../engine/probe.js'
+import { recordLedgerReading } from './ledger.mjs'
 import {
   STATE_DIR, selectedAccountFor, creditFloorFor, accountPoolFor, getSetting, parseIdListSetting,
 } from './settings.mjs'
@@ -99,6 +100,7 @@ export async function fetchPoolCredits(runtime, { store, client, rows } = {}) {
       if (credential === undefined) return
       const startedAtMs = Date.now()
       const raw = await client.fetchCredits(credential)
+      await recordLedgerReading(runtime.region, row.id, raw)
       const credits = poolCreditsOf(raw)
       if (credits !== undefined) readings.push({ accountId: row.id, atMs: startedAtMs, credits })
     } catch { /* 单账号读取失败不影响其他账号 */ }

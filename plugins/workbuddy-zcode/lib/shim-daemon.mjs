@@ -26,6 +26,7 @@ import {
 import { startAutoTasks } from './auto-tasks.mjs'
 import { syncRegionArtifacts } from './region-sync.mjs'
 import { fallbackModelsFor } from '../engine/catalog.js'
+import { pruneLedgerFiles } from '../engine/ledger-store.js'
 
 function parseArgs(argv) {
   const out = {}
@@ -101,6 +102,8 @@ async function main() {
   logger.info(`workbuddy-daemon[${region}]: 启动，请求端口 ${port}`)
 
   const engine = await createEngine({ logger, region })
+  // 5.42.0 积分账本：启动时清理超过 60 天的陈旧账号账本文件（失败静默）。
+  void pruneLedgerFiles().catch(() => {})
   if (!engine.loggedIn) {
     // 没登录也要起：ZCode 侧能在设置面板里看到「未登录」，而不是 provider 直接消失。
     logger.warn(engine.credentialExpired

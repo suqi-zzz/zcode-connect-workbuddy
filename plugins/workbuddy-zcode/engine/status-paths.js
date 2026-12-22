@@ -232,6 +232,15 @@ export const WORKBUDDY_TRANSFER_PATH = '/plugins/dsh-connect-workbuddy/transfer'
  * `startedAt` without trusting the two clocks to agree.
  */
 export const WORKBUDDY_CLI_LIVE_PATH = '/plugins/dsh-connect-workbuddy/cli-live';
+/**
+ * Plugin-owned read-only endpoint for the local credit ledger.
+ *
+ * The ledger is written by the Host itself whenever the usage document is read
+ * (one snapshot per local day; see `src/ledger-store.ts`). This route never
+ * touches the upstream and never writes — a panel poll must not cost a request
+ * or grow the ledger.
+ */
+export const WORKBUDDY_LEDGER_PATH = '/plugins/dsh-connect-workbuddy/ledger';
 /** Read the transfer action off a request URL; unknown/absent means undefined. */
 export function transferActionOf(url) {
     const at = url.indexOf('?');
@@ -777,6 +786,15 @@ export function regionVideoToolEnabledOf(value, region) {
     return regionSlotOf(value, region)['videoToolEnabled'] === true;
 }
 /**
+ * Whether the Host records the optional credit ledger for one region.
+ *
+ * OPT-IN like `imageToolEnabled`: absent/false reads as OFF, because recording
+ * writes a journal to disk — an older config must not silently start one.
+ */
+export function regionCreditLedgerOf(value, region) {
+    return regionSlotOf(value, region)['creditLedger'] === true;
+}
+/**
  * The video model pinned per tag in one region, or an empty record.
  *
  * A PIN, not an authorisation: reading it grants nothing, and an absent entry
@@ -967,6 +985,13 @@ export function nextRegionVideoToolEnabled(value, region, enabled) {
     return nextRegionSlots(regionsMapOf(value), region, {
         ...regionSlotOf(value, region),
         videoToolEnabled: enabled,
+    });
+}
+/** Build the next `regions` value for the credit-ledger opt-in (same merge rule). */
+export function nextRegionCreditLedger(value, region, enabled) {
+    return nextRegionSlots(regionsMapOf(value), region, {
+        ...regionSlotOf(value, region),
+        creditLedger: enabled,
     });
 }
 /**

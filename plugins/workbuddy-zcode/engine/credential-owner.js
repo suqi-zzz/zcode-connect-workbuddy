@@ -11,12 +11,12 @@ export function isWorkBuddyCredentialOwner(value) {
 /**
  * Whether the plugin may renew this owner's session.
  *
- * `plugin` sessions and legacy `unknown` records may be renewed. Desktop and
- * imported credentials are read-only: rotating their refresh token can
- * invalidate the source session (#439).
+ * Only `plugin` sessions may be renewed. Desktop, imported, and legacy
+ * unclassified credentials are read-only because rotating their refresh token
+ * can invalidate the source session (#439).
  */
 export function isRenewableCredentialOwner(owner) {
-    return owner === 'plugin' || owner === 'unknown';
+    return owner === 'plugin';
 }
 /** Whether the owner is read-only for the plugin. */
 export function isReadOnlyCredentialOwner(owner) {

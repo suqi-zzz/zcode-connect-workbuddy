@@ -87,13 +87,13 @@ node scripts/mcp-smoke.mjs
 | 实时模型同步 | 定时/打开模型选择器时刷新上游目录并自动更新 provider 模型列表与模型规则；实时目录成功后会本地缓存，网络失败时保留上次结果 | [功能特性](docs/README/02-功能特性.md) |
 | 模型规则 | 每个模型带推理档位（含「关闭思考」）、上下文窗口、最大输出、图片输入（按核验表判定） | [功能特性](docs/README/02-功能特性.md) |
 | 状态面板 | 会话内 MCP App 五标签控制台：总览 / 账号 / 模型 / 设置 / 诊断 | [功能特性](docs/README/02-功能特性.md) |
-| 账号池 | 多账号选择、顺序与成员过滤、积分安全线、失败冷却与自动换号、批量签到/测试、持久化探测结果 | [账号池](docs/README/05-账号池.md) |
+| 账号池 | 多账号选择、顺序与成员过滤、积分安全线、失败冷却与自动换号、批量签到/测试、持久化探测结果；可选本地积分账本 | [账号池](docs/README/05-账号池.md) |
 | 登录与凭据 | 浏览器 OAuth 登录、transfer 文件导出/导入/预览、移除账号、退出登录；桌面端/导入凭据只读不自动续期 | [功能特性](docs/README/02-功能特性.md) |
 | 生成工具 | `workbuddy_draw_image` / `workbuddy_draw_video`，**默认关闭**、逐区授权，会真实扣费 | [工具一览](docs/README/17-工具一览.md) |
 | 联网搜索 | `workbuddy_web_search` 使用 WorkBuddy 登录态检索，输出摘要与来源链接 | [联网搜索](docs/README/03-联网搜索.md) |
 | 后台任务 | 到期前自动续期、自动签到（国内版）、自动兑换成长奖励/点亮活跃、定时刷新模型目录 | [功能特性](docs/README/02-功能特性.md) |
 | CLI 路线 | `workbuddy_codebuddy_ask` 工具 + `/wb-codebuddy` 命令，调用本机 CodeBuddy CLI，默认关闭 | [CLI 路线](docs/README/10-CLI路线.md) |
-| 配置体系 | 60 项设置：面板「设置」页、`workbuddy_settings` 工具、`settings.json`、manifest `userConfig` 表单与环境变量 | [设置说明](docs/README/06-设置说明.md) |
+| 配置体系 | 65 项设置：面板「设置」页、`workbuddy_settings` 工具、`settings.json`、manifest `userConfig` 表单与环境变量 | [设置说明](docs/README/06-设置说明.md) |
 | 命令行诊断 | `npm run doctor` / `status` / `logout`，协议自检与配置校验脚本 | [命令行](docs/README/11-命令行.md) |
 
 更多能力（模型可用性测试、测速、繁忙度、福利领取、设备身份、逐模型覆盖、CodeBuddy CLI 等）见[工具一览](docs/README/17-工具一览.md)与[功能特性](docs/README/02-功能特性.md)。
@@ -115,7 +115,7 @@ node scripts/mcp-smoke.mjs
 - [功能特性](docs/README/02-功能特性.md) — 全部能力的完整说明
 - [工作原理](docs/README/04-工作原理.md) — 双区隔离、shim 守护进程、兼容代理与 provider 写入
 - [账号池](docs/README/05-账号池.md) — 选号顺序、积分安全线、失败换号与批量动作
-- [设置说明](docs/README/06-设置说明.md) — 60 项设置、userConfig 映射与优先级
+- [设置说明](docs/README/06-设置说明.md) — 65 项设置、userConfig 映射与优先级
 - [工具一览](docs/README/17-工具一览.md) — 全部 MCP 工具的参数、用途与积分消耗
 - [联网搜索](docs/README/03-联网搜索.md) — 搜索工具、综述模式与边界
 

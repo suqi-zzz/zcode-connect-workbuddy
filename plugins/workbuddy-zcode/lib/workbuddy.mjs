@@ -50,7 +50,7 @@ const SIGNATURE_ENV_KEYS = [
   'WORKBUDDY_DEVICE_MODE', 'WORKBUDDY_DEVICE_SDK_ENABLED',
 ]
 /** 改插件版本时递增，确保升级后首次启动会重启旧版守护进程。 */
-const DAEMON_PROTOCOL_REVISION = 'workbuddy-zcode/1.7.6'
+const DAEMON_PROTOCOL_REVISION = 'workbuddy-zcode/1.7.7'
 export function computeEnvSignature() {
   const payload = [DAEMON_PROTOCOL_REVISION, ...SIGNATURE_ENV_KEYS.map(key => [key, process.env[key] ?? ''])]
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 24)
@@ -275,6 +275,12 @@ function createAggregateStore(client, logger, scope) {
     stores[region] = new WorkBuddyCredentialStore({
       region,
       refresh: credential => client.refreshToken(credential),
+      // 5.43.0 无令牌 refresh audit：只记来源分类/哈希账号 id/到期与结果，不记 token/uid/昵称。
+      onRefreshAudit: event => {
+        try {
+          logger.info(`workbuddy: credential refresh ${event.outcome}: path=${event.reason} owner=${event.owner} source=${event.source} account=${event.accountId} file=${event.file} expires=${event.expiresAtMs} early=${event.early}`)
+        } catch { /* ignore */ }
+      },
       ...(getSetting('authFile') === '' ? {} : { desktopPath: getSetting('authFile') }),
       // 原版「自动刷新即将过期的登录」为 opt-out（默认开），值来自 settings.json
       // （面板/工具可写）或环境变量 WORKBUDDY_EARLY_REFRESH[_CN|_GLOBAL]。

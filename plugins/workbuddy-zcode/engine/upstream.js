@@ -30,19 +30,19 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CREDIT_SOON_MS, monthlyAtRiskOf } from './credit-timing.js';
-import { deriveDeviceId } from './device-id.js';
-import { ensureDeviceSalt } from './device-salt.js';
-import { createDeviceTokenReader } from './device-token.js';
-import { isRouterModelId } from './native-modality.js';
-import { PRIVATE_DATA_HEADER, privateDataValue } from './private-data.js';
-import { pruneTempDir, TEMP_MEDIA_KEEP } from './temp-files.js';
-import { parseQueueAnswer } from './queue.js';
-import { IMAGE_EDITS_PATH, IMAGE_GENERATIONS_PATH, MEDIA_TAGS, WorkBuddyImageError, buildEditBody, buildImageBody, describeImageFailure, parseImageResponse, selectMediaModels, } from './image-gen.js';
-import { VIDEO_GENERATIONS_PATH, VIDEO_TASKS_PATH, WorkBuddyVideoError, buildVideoBody, parseVideoSubmission, parseVideoTask, describeVideoFailure, } from './video-gen.js';
-import { offRefused } from './off-thinking.js';
-import { attachPromos, parseWorkBuddyPromos } from './promo.js';
-import { batchModelIds, parseBusyLevels } from './busy.js';
+import { CREDIT_SOON_MS, monthlyAtRiskOf } from "./credit-timing.js";
+import { deriveDeviceId } from "./device-id.js";
+import { ensureDeviceSalt } from "./device-salt.js";
+import { createDeviceTokenReader } from "./device-token.js";
+import { isRouterModelId } from "./native-modality.js";
+import { PRIVATE_DATA_HEADER, privateDataValue } from "./private-data.js";
+import { pruneTempDir, TEMP_MEDIA_KEEP } from "./temp-files.js";
+import { parseQueueAnswer } from "./queue.js";
+import { IMAGE_EDITS_PATH, IMAGE_GENERATIONS_PATH, MEDIA_TAGS, WorkBuddyImageError, buildEditBody, buildImageBody, describeImageFailure, parseImageResponse, selectMediaModels, } from "./image-gen.js";
+import { VIDEO_GENERATIONS_PATH, VIDEO_TASKS_PATH, WorkBuddyVideoError, buildVideoBody, parseVideoSubmission, parseVideoTask, describeVideoFailure, } from "./video-gen.js";
+import { offRefused } from "./off-thinking.js";
+import { attachPromos, parseWorkBuddyPromos } from "./promo.js";
+import { batchModelIds, parseBusyLevels } from "./busy.js";
 /**
  * The write half of each campaign: the endpoint that actually grants the
  * credits.
@@ -5168,7 +5168,7 @@ export class WorkBuddyUpstreamClient {
     }
     /** Read one envelope and report edge-auth failures without calling them revocations. */
     async readEnvelopeFor(response, credential) {
-        return readEnvelope(response, provenanceOf(credential), provenance => this.onGatewayAuth?.(provenance));
+        return readEnvelope(response, provenanceOf(credential), provenance => this.onGatewayAuth?.(provenance, credential));
     }
     /**
      * 本次请求的完整身份：底座（盐）+ 当前有效的真 token + 这个账号的覆盖值。
@@ -5302,7 +5302,7 @@ export class WorkBuddyUpstreamClient {
             // JSON routes report this through readEnvelopeFor; the chat route used to
             // return the same provenance without notifying the host, so #404's
             // demote-and-fallback never ran for the most common failure path (#429).
-            this.onGatewayAuth?.(provenanceOf(credential));
+            this.onGatewayAuth?.(provenanceOf(credential), credential);
         }
         return {
             ok: false,
@@ -5381,7 +5381,7 @@ export class WorkBuddyUpstreamClient {
             return { ok: true, status: response.status, retryAfter, response };
         const body = (await response.text()).slice(0, ERROR_BODY_LIMIT);
         if (classifyUpstreamError(response.status, body) === 'gateway_auth') {
-            this.onGatewayAuth?.(provenanceOf(credential));
+            this.onGatewayAuth?.(provenanceOf(credential), credential);
         }
         return { ok: false, status: response.status, retryAfter, body };
     }

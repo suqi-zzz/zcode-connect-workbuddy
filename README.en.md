@@ -81,7 +81,7 @@ node scripts/mcp-smoke.mjs
 | Web search | `workbuddy_web_search` returns a summary and source links using your WorkBuddy login |
 | Background tasks | Pre-expiry credential refresh, auto daily check-in (CN), auto growth redeem/activity, scheduled catalog refresh |
 | CLI bridge | `workbuddy_codebuddy_ask` tool + `/wb-codebuddy` command (disabled by default; requires local CodeBuddy CLI) |
-| Settings | 60 settings via panel, `workbuddy_settings` tool, `settings.json`, manifest `userConfig` and env vars |
+| Settings | 65 settings via panel, `workbuddy_settings` tool, `settings.json`, manifest `userConfig` and env vars |
 | Diagnostics | `npm run doctor` / `status` / `logout`, MCP smoke test and config validation scripts |
 
 ## Documentation

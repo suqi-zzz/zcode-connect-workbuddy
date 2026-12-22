@@ -60,6 +60,16 @@ export const SETTING_META = {
     title: '自动点亮今日活跃',
     description: '每天每账号一次 ACP 会话点亮「今日活跃」（两区，消耗少量积分）。',
   },
+  creditLedgerCn: {
+    type: 'boolean', env: 'WORKBUDDY_CREDIT_LEDGER_CN', default: false,
+    title: '国内版积分账本',
+    description: '开启后在本地记录每日积分快照（仅余额与积分包数字，保留 60 天，默认关）；只写本地文件，不额外请求上游。',
+  },
+  creditLedgerGlobal: {
+    type: 'boolean', env: 'WORKBUDDY_CREDIT_LEDGER_GLOBAL', default: false,
+    title: '国际版积分账本',
+    description: '开启后在本地记录每日积分快照（仅余额与积分包数字，保留 60 天，默认关）；只写本地文件，不额外请求上游。',
+  },
   creditFloor: {
     type: 'number', env: 'WORKBUDDY_CREDIT_FLOOR', default: 0, min: 0,
     title: '积分安全线',
@@ -69,6 +79,11 @@ export const SETTING_META = {
     type: 'boolean', env: 'WORKBUDDY_ACCOUNT_POOL', default: false,
     title: '多账号自动换号',
     description: '开启后聊天请求在额度耗尽/限流/繁忙等失败时自动切换到下一个可用账号，并按积分安全线选号。',
+  },
+  searchEnabled: {
+    type: 'boolean', env: 'WORKBUDDY_SEARCH_ENABLED', default: true,
+    title: '启用联网搜索工具',
+    description: '开启时注册 workbuddy_web_search 工具（默认开）；关闭后重启 ZCode 不再注册该工具。', restartOnly: true,
   },
   searchAgentic: {
     type: 'boolean', env: 'WORKBUDDY_SEARCH_AGENTIC', default: false,
@@ -97,11 +112,13 @@ export const SETTING_META = {
   },
   channelPerturbation: {
     type: 'string', env: 'WORKBUDDY_CHANNEL_PERTURBATION', default: 'failure', choices: ['off', 'failure', 'always'],
+    choiceLabels: { off: '关闭', failure: '仅在失败后（默认）', always: '始终扰动' },
     title: '频道指纹扰动',
     description: 'off / failure / always：频道校验失败时的扰动策略。', restartOnly: true,
   },
   wireProfile: {
     type: 'string', env: 'WORKBUDDY_WIRE_PROFILE', default: 'balanced', choices: ['balanced', 'conservative'],
+    choiceLabels: { balanced: 'balanced（默认）', conservative: 'conservative（逐字节还原 5.16.0）' },
     title: '请求身份档位',
     description: 'balanced 或 conservative。', restartOnly: true,
   },
@@ -191,10 +208,12 @@ export const SETTING_META = {
   },
   probeInputTokens: {
     type: 'number', env: 'WORKBUDDY_PROBE_INPUT_TOKENS', default: 0, choices: [0, 10000, 20000, 30000, 50000, 100000],
+    choiceLabels: { 0: '默认（25,000）', 10000: '10,000 tokens', 20000: '20,000 tokens', 30000: '30,000 tokens', 50000: '50,000 tokens', 100000: '100,000 tokens' },
     title: '模型探测输入 token 数', description: '10000/20000/30000/50000/100000；0 = 默认 25000。',
   },
   pollIntervalMs: {
     type: 'number', env: 'WORKBUDDY_POLL_INTERVAL_MS', default: 300000, choices: [60000, 300000, 600000, 1800000, 3600000],
+    choiceLabels: { 60000: '1 分钟', 300000: '5 分钟（默认）', 600000: '10 分钟', 1800000: '30 分钟', 3600000: '1 小时' },
     title: '面板自动刷新间隔（毫秒）', description: '60000/300000/600000/1800000/3600000；面板打开时按此间隔刷新状态与积分。',
   },
   authFile: {
@@ -206,7 +225,7 @@ export const SETTING_META = {
     title: '启用真实设备 SDK', description: '开启后尝试通过已安装的 WorkBuddy 桌面端 SDK 获取真实设备 token（默认关，重启生效）。',
   },
   deviceMode: {
-    type: 'string', env: 'WORKBUDDY_DEVICE_MODE', default: 'virtual', choices: ['virtual', 'real'], restartOnly: true,
+    type: 'string', env: 'WORKBUDDY_DEVICE_MODE', default: 'virtual', choices: ['virtual', 'real'], choiceLabels: { virtual: 'virtual（虚拟值，默认）', real: 'real（真实值）' }, restartOnly: true,
     title: '设备身份档位', description: 'virtual（默认）或 real；重启生效。',
   },
   dropAllThinking: {
@@ -228,10 +247,12 @@ export const SETTING_META = {
   },
   cliBridgePermissionMode: {
     type: 'string', env: 'WORKBUDDY_CLI_BRIDGE_PERMISSION_MODE', default: 'dontAsk', choices: ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto'],
+    choiceLabels: { default: 'default', acceptEdits: 'acceptEdits（可改文件）', bypassPermissions: 'bypassPermissions（全部允许）', plan: 'plan（只规划）', dontAsk: 'dontAsk（默认：拒绝写入不阻塞）', auto: 'auto' },
     title: 'CLI 权限模式', description: '传给 CodeBuddy CLI 的权限模式；默认 dontAsk。',
   },
   cliBridgeEffort: {
     type: 'string', env: 'WORKBUDDY_CLI_BRIDGE_EFFORT', default: '', choices: ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    choiceLabels: { '': 'CLI 默认', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
     title: 'CLI 推理强度', description: '可选；留空用 CLI 默认。',
   },
   cliBridgeMaxTurns: {
@@ -256,11 +277,21 @@ export const SETTING_META = {
   },
   cliBridgeSessionContinuity: {
     type: 'string', env: 'WORKBUDDY_CLI_BRIDGE_SESSION_CONTINUITY', default: 'auto', choices: ['auto', 'off'],
+    choiceLabels: { auto: 'auto（自动续接）', off: 'off（每次新开）' },
     title: 'CLI 会话续接', description: 'auto：同一进程内同一工作目录的连续调用续接上次 CLI session；off：每次新开。',
   },
   cliBridgeAllowUnattended: {
     type: 'boolean', env: 'WORKBUDDY_CLI_BRIDGE_ALLOW_UNATTENDED', default: false,
-    title: 'CLI 允许无人值守目录', description: '开启时调用可指定工作区之外的 cwd（工具会为该回合创建临时目录/按参数执行）；默认关。',
+    title: 'CLI 允许工作区外任意目录', description: '开启时调用可跳过工作区限制指定任意已存在的 cwd；默认关（更推荐用「CLI 额外允许目录」精确放行）。',
+  },
+  cliBridgeAllowedDirs: {
+    type: 'string', env: 'WORKBUDDY_CLI_BRIDGE_ALLOWED_DIRS', default: '',
+    title: 'CLI 额外允许目录', description: '除工作区/默认工作目录外，再允许 bridged 调用使用的绝对路径根（逗号或换行分隔）。',
+  },
+  cliBridgeRegionOrder: {
+    type: 'string', env: 'WORKBUDDY_CLI_BRIDGE_REGION_ORDER', default: 'cn,global', choices: ['cn,global', 'global,cn', 'cn', 'global'],
+    choiceLabels: { 'cn,global': '国内优先（默认）', 'global,cn': '国际优先', cn: '仅国内', global: '仅国际' },
+    title: 'CLI 凭据区域顺序', description: 'CodeBuddy CLI 按此顺序尝试 WorkBuddy 凭据区域，直到登录成功；默认 cn,global。',
   },
 
   usageIdentity: {
@@ -285,6 +316,7 @@ export const SETTING_META = {
   },
   multiplierRefreshHours: {
     type: 'number', env: 'WORKBUDDY_MULTIPLIER_REFRESH_HOURS', default: 6, choices: [1, 3, 6, 12, 24],
+    choiceLabels: { 1: '1 小时', 3: '3 小时', 6: '6 小时（默认）', 12: '12 小时', 24: '24 小时' },
     title: '倍率刷新周期（小时）', description: '1/3/6/12/24 小时；默认 6 小时。',
   },
   modelRefreshMinutes: {
@@ -471,6 +503,7 @@ export function describeSettings() {
       title: meta.title,
       description: meta.description,
       ...(meta.choices === undefined ? {} : { choices: meta.choices }),
+      ...(meta.choiceLabels === undefined ? {} : { choiceLabels: meta.choiceLabels }),
       ...(meta.restartOnly === true ? { restartOnly: true } : {}),
     }])),
   }

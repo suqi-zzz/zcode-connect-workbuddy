@@ -32,10 +32,10 @@ import { accountTools } from './account-tools.mjs'
 import { extraAccountTools } from './account-extra.mjs'
 import { cliTools, cliBridgeToolEnabled } from './cli-tool.mjs'
 import { renderPanelHtml } from './panel.mjs'
-import { describeSettings } from './settings.mjs'
+import { describeSettings, getSetting } from './settings.mjs'
 import { accountRowUsable } from './account-runtime.mjs'
 
-const VERSION = '1.7.6'
+const VERSION = '1.7.7'
 const SERVER_NAME = 'workbuddy-zcode'
 // ZCode 的 ui.surfaces 校验要求 resourceUri 必须以 ui:// 开头（否则整条 surface 被丢弃）。
 const STATUS_RESOURCE_URI = 'ui://workbuddy/status'
@@ -193,7 +193,7 @@ async function collectStatus(engines, toolNames) {
       shim,
       provider: rule === undefined
         ? { registered: false }
-        : { registered: true, baseUrl: rule.config?.api?.baseUrl, modelCount: rule.config?.personalModelIds?.length ?? 0 },
+        : { registered: true, enabled: rule.enabled !== false, baseUrl: rule.config?.api?.baseUrl, modelCount: rule.config?.personalModelIds?.length ?? 0 },
     }
   }
   return {
@@ -201,6 +201,7 @@ async function collectStatus(engines, toolNames) {
     settings: describeSettings(),
     tools: toolNames,
     stateFile: STATE_FILE,
+    providerConfigPath: PROVIDER_CONFIG_PATH,
     logFile: DAEMON_LOG,
     version: VERSION,
     generatedAt: new Date().toISOString(),
@@ -393,7 +394,8 @@ export async function main() {
   if (engine.videoTool && videoAuthorized) tools.push(toMcpTool(engine.videoTool))
   if (!imageAuthorized) log.info('生图工具未授权（imageToolCn / imageToolGlobal 均为 false），不注册 workbuddy_draw_image')
   if (!videoAuthorized) log.info('生视频工具未授权（videoToolCn / videoToolGlobal 均为 false），不注册 workbuddy_draw_video')
-  tools.push(searchTool(engine.searchProvider))
+  if (getSetting('searchEnabled') !== false && engine.searchProvider) tools.push(searchTool(engine.searchProvider))
+  else log.info('联网搜索工具未注册（searchEnabled=false 或搜索 provider 装配失败）')
   tools.push(...accountTools(engines, { waitReady, rootEngine: engine }))
   tools.push(...extraAccountTools(engines, { waitReady, rootEngine: engine }))
   if (cliBridgeToolEnabled()) tools.push(...cliTools(engines))

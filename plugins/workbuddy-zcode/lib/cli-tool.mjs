@@ -4,6 +4,7 @@
  * 并重启 ZCode；命令等价物是工具调用，不再有 DSH 的 /codebuddy 注入）。
  */
 import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, resolve, sep } from 'node:path'
 
 import { getSetting } from './settings.mjs'
@@ -21,6 +22,28 @@ function clampInt(value, fallback, cap) {
   const n = Number(value)
   if (!Number.isFinite(n)) return fallback
   return Math.max(1, Math.min(cap, Math.floor(n)))
+}
+
+function expandHome(value) {
+  const raw = String(value ?? '').trim()
+  if (raw === '~') return homedir()
+  if (raw.slice(0, 2) === '~/' || (raw.length > 1 && raw.charCodeAt(1) === 92)) return resolve(homedir(), raw.slice(2))
+  return raw
+}
+
+function parsePathList(raw) {
+  if (Array.isArray(raw)) return raw.map(value => String(value).trim()).filter(Boolean)
+  return String(raw ?? '').split(/[\r\n,，;；]+/u).map(value => value.trim()).filter(Boolean)
+}
+
+function isInsideRoot(root, dir) {
+  const norm = value => {
+    const resolved = resolve(value)
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  const target = norm(dir)
+  const base = norm(root)
+  return target === base || target.startsWith(base + sep)
 }
 
 function regionStores(engines) {
@@ -97,8 +120,10 @@ export function cliTools(engines) {
       const baseRoot = resolve(workingDir !== '' ? workingDir : process.cwd())
       const dir = resolve(typeof args?.cwd === 'string' && args.cwd.trim() !== '' ? args.cwd.trim() : baseRoot)
       if (!existsSync(dir)) throw new Error(`工作目录不存在：${dir}`)
-      if (getSetting('cliBridgeAllowUnattended') !== true && dir !== baseRoot && !dir.startsWith(baseRoot + sep)) {
-        throw new Error('cwd 必须在工作区内；如需在工作区外执行，请开启 cliBridgeAllowUnattended')
+      const extraRoots = parsePathList(getSetting('cliBridgeAllowedDirs')).map(entry => expandHome(entry)).filter(entry => entry !== '')
+      const allowedRoots = [baseRoot, ...extraRoots]
+      if (getSetting('cliBridgeAllowUnattended') !== true && !allowedRoots.some(root => isInsideRoot(root, dir))) {
+        throw new Error('cwd 必须在工作区或 cliBridgeAllowedDirs 列出的目录内；如需在工作区外执行，请开启 cliBridgeAllowUnattended 或在设置里添加「CLI 额外允许目录」')
       }
       const permissionMode = typeof args?.permission_mode === 'string' ? args.permission_mode : getSetting('cliBridgePermissionMode')
       if (!PERMISSION_MODES.includes(permissionMode)) throw new Error(`permission_mode 非法：${permissionMode}`)
@@ -113,7 +138,12 @@ export function cliTools(engines) {
       }
       const log = () => {}
       chargeGate(dir)
-      const credentials = await resolveCredentials(regionStores(engines), [...REGIONS], log)
+      const orderRaw = String(getSetting('cliBridgeRegionOrder') || 'cn,global')
+      const orderedRegions = orderRaw.split(',').map(part => part.trim()).filter(region => REGIONS.includes(region))
+      const regionOrder = orderedRegions.length > 0 ? orderedRegions : [...REGIONS]
+      const wantedRegions = new Set(regionOrder)
+      const credentialStores = regionStores(engines).filter(item => wantedRegions.has(item.region))
+      const credentials = await resolveCredentials(credentialStores, regionOrder, log)
       const outcome = await runAgent({
         prompt: message,
         cwd: dir,

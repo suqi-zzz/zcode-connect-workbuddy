@@ -35,7 +35,8 @@ import { imageDefaultFor } from '../engine/native-modality.js'
 import { effectiveModelFlags } from './model-rules.mjs'
 import { syncRegionArtifacts } from './region-sync.mjs'
 import { selectPromoBadge, selectPromoMultiplier } from '../engine/promo.js'
-import { isReadOnlyCredentialError, WorkBuddyReadOnlyCredentialError } from '../engine/auth.js'
+import { isReadOnlyCredentialError, WorkBuddyReadOnlyCredentialError, workbuddyAccountId } from '../engine/auth.js'
+import { recordLedgerReading, ledgerStatsFor } from './ledger.mjs'
 
 /** 福利状态的中文说法（benefitOf 返回的 state 是内部枚举）。 */
 function benefitStateText(state) {
@@ -343,6 +344,7 @@ export function accountTools(engines, options = {}) {
       const region = regionOf(args)
       const { engine, credential } = await credentialOf(engines, region)
       const credits = await engine.client.fetchCredits(credential, exec?.signal)
+      await recordLedgerReading(region, workbuddyAccountId(credential), credits)
       return JSON.stringify(redact(credits), null, 2)
     },
   })
@@ -456,6 +458,7 @@ export function accountTools(engines, options = {}) {
                 const rawCredits = await engine.client.fetchCredits(credential)
                 item.credits = redact(rawCredits)
                 if (rawCredits && typeof rawCredits === 'object') {
+                  await recordLedgerReading(region, row.id, rawCredits)
                   creditReadings.push({ accountId: row.id, atMs: startedAtMs, credits: rawCredits })
                 }
               }
@@ -471,6 +474,34 @@ export function accountTools(engines, options = {}) {
         out[region] = { selectedAccount: selectedAccountFor(region), accounts }
       }
       return JSON.stringify(out, null, 2)
+    },
+  })
+
+  tools.push({
+    name: 'workbuddy_ledger',
+    title: 'WorkBuddy 积分账本',
+    description: '读取某区某个本机账号的本地积分账本统计（每日获取/消耗/过期/余额，最多保留 60 天）。纯本地只读，不发上游请求、不写盘；需在设置里开启对应区的积分账本。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        region: { type: 'string', enum: ['cn', 'global'] },
+        accountId: { type: 'string', description: '可选账号 ID；不传取当前选中/默认账号' },
+      },
+      additionalProperties: false,
+    },
+    async execute(args) {
+      const region = regionOf(args)
+      const engine = engines[region]
+      if (!engine) throw new Error(`${regionSpec(region).label}引擎未装载`)
+      let accountId = typeof args?.accountId === 'string' ? args.accountId.trim() : ''
+      if (accountId === '') {
+        const rows = await listEngineAccounts(engine, region)
+        const selected = rows.find(row => row.selected === true)
+          || rows.find(row => row.id === selectedAccountFor(region))
+        accountId = selected?.id || selectedAccountFor(region) || ''
+      }
+      const answer = await ledgerStatsFor(region, accountId)
+      return JSON.stringify(answer, null, 2)
     },
   })
 
@@ -630,11 +661,22 @@ export function accountTools(engines, options = {}) {
           [join(PLUGIN_ROOT, 'engine', 'bin.js'), 'doctor', '--json'],
           { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 20000, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
           (error, stdout, stderr) => {
+            // doctor --json 在「未登录 / 未找到桌面端凭据文件」时仍会输出完整 JSON 报告，
+            // 但进程退出码为 1；execFile 会把它当 error 传入。先尝试解析 stdout，
+            // 否则会丢掉真实诊断报告，只显示一句 Command failed。
+            const raw = String(stdout || '')
+            if (raw.trim() !== '') {
+              try {
+                const parsed = JSON.parse(raw)
+                if (parsed && typeof parsed === 'object') { resolve(parsed); return }
+              } catch { /* 非 JSON 输出按错误/raw 处理 */ }
+            }
             if (error) {
-              resolve({ error: String(error.message || error), stdout: String(stdout || '').slice(0, 2000), stderr: String(stderr || '').slice(0, 2000) })
+              const code = typeof error.code === 'number' || typeof error.code === 'string' ? ` (exit ${error.code})` : ''
+              resolve({ error: String(error.message || error) + code, stdout: raw.slice(0, 2000), stderr: String(stderr || '').slice(0, 2000) })
               return
             }
-            try { resolve(JSON.parse(stdout)) } catch { resolve({ raw: String(stdout || '').slice(0, 4000) }) }
+            resolve({ raw: raw.slice(0, 4000) })
           },
         )
       })

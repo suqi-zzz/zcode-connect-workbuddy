@@ -41,6 +41,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { APP_EXECUTABLE_NAMES, VERSIONED_EXECUTABLE_NAMES, WINDOWS_APP_SUBDIRECTORIES, resolveHostEnvironment, resolveVersionedWindowsExecutable, } from "./host-environment.js";
+import { existsSyncNoAsar } from "./native-fs.js";
 /**
  * 把一个 Windows 候选路径校正为版本化布局里的真 Electron 本体（issue #355）。
  * 根目录的 `WorkBuddy.exe` 在 5.12.x 只是个 .NET 引导器，注册表仍指向它；直接
@@ -52,7 +53,7 @@ function correctVersionedExecutable(platform, executable) {
     return resolveVersionedWindowsExecutable(executable, {
         exists: path => {
             try {
-                return existsSync(path);
+                return existsSyncNoAsar(path);
             }
             catch {
                 return false;
@@ -163,6 +164,25 @@ export function isEncryptedFieldWrapper(value) {
         && keys[1] === 'envelope'
         && wrapper['$wbEncrypted'] === 1
         && typeof wrapper['envelope'] === 'string';
+}
+/**
+ * The key id carried by an encrypted field envelope, when it is readable.
+ * A mismatch with the currently cached key is the signal that the desktop app
+ * rotated its build-time key (usually during an upgrade), not that the file is
+ * corrupt. Keeping this read separate lets the auth probe retry with a fresh
+ * key without spawning the desktop app for every malformed envelope.
+ */
+export function encryptedFieldKeyId(field) {
+    try {
+        const envelope = JSON.parse(Buffer.from(field.envelope, 'base64').toString('utf8'));
+        if (typeof envelope !== 'object' || envelope === null || Array.isArray(envelope))
+            return undefined;
+        const keyId = envelope['keyId'];
+        return typeof keyId === 'string' ? keyId : undefined;
+    }
+    catch {
+        return undefined;
+    }
 }
 /**
  * The at-rest key id for a derived 32-byte key: the first 16 hex characters of
@@ -797,6 +817,7 @@ export function atRestSpawnEnv(executable, host) {
 /** Process-lifetime cache of the derived key; never persisted. */
 let cachedKey;
 let inflightKey;
+let cacheGeneration = 0;
 /**
  * When the last FAILED lookup finished, epoch ms; 0 means "no recent failure".
  *
@@ -859,10 +880,11 @@ function discoverAppExecutable() {
  * (app not installed, an older build without the native module, or a future
  * build that rotates the payload).
  *
- * Both outcomes are cached: a success for the process lifetime (the app is
- * spawned at most once), a failure for {@link AT_REST_KEY_FAILURE_TTL_MS}. The
- * failure TTL is what keeps a machine WITHOUT the app from paying the
- * synchronous registry probe on every credential file — see {@link failedKeyAtMs}.
+ * Both outcomes are cached: a success until an envelope key-id mismatch proves
+ * that the desktop app rotated its build-time key, a failure for
+ * {@link AT_REST_KEY_FAILURE_TTL_MS}. The failure TTL is what keeps a machine
+ * WITHOUT the app from paying the synchronous registry probe on every
+ * credential file — see {@link failedKeyAtMs}.
  */
 export function readAtRestKey() {
     if (cachedKey !== undefined)
@@ -872,6 +894,7 @@ export function readAtRestKey() {
     if (failedKeyAtMs !== 0 && Date.now() - failedKeyAtMs < AT_REST_KEY_FAILURE_TTL_MS) {
         return Promise.resolve(undefined);
     }
+    const generation = cacheGeneration;
     inflightKey = (async () => {
         const executable = discoverAppExecutable();
         if (executable === undefined)
@@ -879,8 +902,10 @@ export function readAtRestKey() {
         const payload = await fetchAtRestKeyPayload(executable);
         return deriveAtRestKey(payload);
     })().then(key => {
-        cachedKey = key;
-        failedKeyAtMs = key === undefined ? Date.now() : 0;
+        if (generation === cacheGeneration) {
+            cachedKey = key;
+            failedKeyAtMs = key === undefined ? Date.now() : 0;
+        }
         return key;
     }, (error) => {
         // A THROWN failure is cached on the same terms as an empty answer: the app
@@ -889,15 +914,18 @@ export function readAtRestKey() {
         // still rethrown, so the caller's `encrypted` diagnosis keeps its message;
         // the next caller inside the window gets `undefined` (the same diagnosis,
         // minus the app's own wording).
-        failedKeyAtMs = Date.now();
+        if (generation === cacheGeneration)
+            failedKeyAtMs = Date.now();
         throw error;
     }).finally(() => {
-        inflightKey = undefined;
+        if (generation === cacheGeneration)
+            inflightKey = undefined;
     });
     return inflightKey;
 }
-/** Drop the cached key; tests and diagnostics only. */
+/** Drop the cached key after an envelope key-id mismatch, or in tests. */
 export function clearAtRestKeyCache() {
+    cacheGeneration += 1;
     cachedKey = undefined;
     inflightKey = undefined;
     failedKeyAtMs = 0;
