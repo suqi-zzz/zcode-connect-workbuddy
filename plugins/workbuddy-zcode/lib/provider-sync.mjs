@@ -13,13 +13,40 @@ import {
   closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync,
   rmSync, statSync, writeFileSync,
 } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+/**
+ * 解析 ZCode 实际使用的个人 provider 配置文件路径。
+ *
+ * ZCode 的 app-server 用环境变量 ZCODE_PERSONAL_PROVIDER_CONFIG_FILE 或
+ * ZCODE_DATA_BASE_DIR（来自 ~/.zcode/v2/setting.json 的 dataBaseDir 字段，
+ * 默认 homedir）决定路径；用户改过「数据目录」时它并不在 USERPROFILE 下。
+ * 以前插件固定写 homedir，在自定义数据目录的机器上写进了 ZCode 不读的旧文件
+ * （provider_config 有内容而 ZCode providerCount=0）。这里按 ZCode 的优先级解析。
+ */
+function userHomeDir() {
+  return process.env.USERPROFILE?.trim() || process.env.HOME?.trim() || homedir()
+}
+
+function readSettingDataBaseDir() {
+  try {
+    const settingPath = join(userHomeDir(), '.zcode', 'v2', 'setting.json')
+    const parsed = JSON.parse(readFileSync(settingPath, 'utf8'))
+    if (typeof parsed?.dataBaseDir === 'string' && parsed.dataBaseDir.trim() !== '') return parsed.dataBaseDir.trim()
+  } catch { /* 设置文件不存在或损坏时退回默认 */ }
+  return undefined
+}
+
+export function resolvePersonalProviderConfigPath() {
+  const explicit = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim()
+  if (explicit) return explicit
+  const base = process.env.ZCODE_DATA_BASE_DIR?.trim() || readSettingDataBaseDir() || userHomeDir()
+  return join(base, '.zcode', 'v2', 'provider_config.json')
+}
+
 /** ZCode 个人 provider 配置路径。 */
-export const PROVIDER_CONFIG_PATH = join(
-  process.env.USERPROFILE ?? process.env.HOME ?? '',
-  '.zcode', 'v2', 'provider_config.json',
-)
+export const PROVIDER_CONFIG_PATH = resolvePersonalProviderConfigPath()
 
 /** 与原插件一致：国内版 / 国际版是两个并行供应商。 */
 export const PROVIDERS = {

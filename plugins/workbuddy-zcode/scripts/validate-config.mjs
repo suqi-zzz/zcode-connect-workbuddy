@@ -13,8 +13,9 @@ import { dirname } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const { validateModelRules } = await import(pathToFileURL(join(here, '..', 'lib', 'model-rules.mjs')).href)
+const { PROVIDER_CONFIG_PATH } = await import(pathToFileURL(join(here, '..', 'lib', 'provider-sync.mjs')).href)
 
-const path = process.argv[2] ?? join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.zcode', 'v2', 'provider_config.json')
+const path = process.argv[2] ?? PROVIDER_CONFIG_PATH
 const errors = []
 
 let doc

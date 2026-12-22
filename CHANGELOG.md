@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本。历史记录对应 ZCode 版 `workbuddy-zcode` 的迭代。
 
+## 1.7.6 (2026-12-22)
+
+### Fixes
+
+- **修复自定义 ZCode 数据目录（dataBaseDir）时写错 provider_config 路径**：ZCode 的个人 provider 配置路径由 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 或 `ZCODE_DATA_BASE_DIR`（来自 `~/.zcode/v2/setting.json` 的 `dataBaseDir` 字段，默认 homedir）决定；此前插件固定写 `USERPROFILE.zcode2provider_config.json`，在改过数据目录的机器上写进了 ZCode 根本不读的旧文件，表现为文件里有 workbuddy 供应商但 ZCode provider registry 的 `providerCount=0`、模型设置为空。现按 ZCode 自身优先级解析路径：`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` > `ZCODE_DATA_BASE_DIR` > setting.json 的 `dataBaseDir` > homedir。`validate-config.mjs` 同步使用同一路径。
+
 ## 1.7.5 (2026-12-22)
 
 ### Fixes
