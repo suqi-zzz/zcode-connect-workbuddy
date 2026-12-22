@@ -6,44 +6,44 @@
 
 ### Fixes
 
-- **修复自定义 ZCode 数据目录（dataBaseDir）时写错 provider_config 路径**：ZCode 的个人 provider 配置路径由 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 或 `ZCODE_DATA_BASE_DIR`（来自 `~/.zcode/v2/setting.json` 的 `dataBaseDir` 字段，默认 homedir）决定；此前插件固定写 `USERPROFILE.zcode2provider_config.json`，在改过数据目录的机器上写进了 ZCode 根本不读的旧文件，表现为文件里有 workbuddy 供应商但 ZCode provider registry 的 `providerCount=0`、模型设置为空。现按 ZCode 自身优先级解析路径：`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` > `ZCODE_DATA_BASE_DIR` > setting.json 的 `dataBaseDir` > homedir。`validate-config.mjs` 同步使用同一路径。
+- **支持自定义 ZCode 数据目录（`dataBaseDir`）**：ZCode 的个人 provider 配置路径由 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 或 `ZCODE_DATA_BASE_DIR`（来自 `~/.zcode/v2/setting.json` 的 `dataBaseDir` 字段，默认用户目录）决定。此前插件固定写 `%USERPROFILE%\.zcode\v2\provider_config.json`，在改过数据目录的机器上会写进 ZCode 不读取的旧文件，表现为配置里有 WorkBuddy 模型但 ZCode 模型选择器为空。现在插件按 ZCode 自身的优先级解析路径：`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` > `ZCODE_DATA_BASE_DIR` > `setting.json` 的 `dataBaseDir` > 用户目录；`scripts/validate-config.mjs` 同步使用同一路径。
 
 ## 1.7.5 (2026-12-22)
 
 ### Fixes
 
-- **修复全新 ZCode 下 provider_config.json 被 ZCode 整份拒收**：`emptyConfig()` 曾给 `config.providerConfigRules` 写入 `templateRules: []`，而 ZCode 个人配置 schema 对个人 provider 配置是 strict 的，只允许 `providerRules`；多一个键会令 ZCode 解析整份个人配置失败并回退为空配置，所有个人供应商（含 WorkBuddy）在 ZCode 里都不可见。现在 `emptyConfig()` 与所有写入函数（`syncProvider` / `removeProvider` / `purgeLegacyProviders` / `syncModelRules` / `removeModelRules`）都只写 `providerRules` 与 `{providerModelRules, manualProviderModelRules}`，并在发现旧文件含多余键时自动清理重写；`register-provider.mjs` 引导后同样生成严格合法的个人配置。
+- **修复个人 provider 配置因多余字段被 ZCode 整份拒收**：ZCode 的个人 provider 配置 schema 是严格校验，`config.providerConfigRules` 只允许 `providerRules`。此前空配置骨架会写入 `templateRules: []`，多出的键会让 ZCode 解析整份个人配置失败并回退为空配置，导致所有个人供应商（含 WorkBuddy）不可见。现在所有写入只生成严格合法的结构（`providerRules` 与 `{ providerModelRules, manualProviderModelRules }`），并会在发现旧文件含多余键时自动清理重写。
 
 ## 1.7.4 (2026-12-22)
 
 ### Features
 
-- 新增一次性引导脚本 `scripts/register-provider.mjs`（`npm run bootstrap`）：在“全新 ZCode 没有任何可用模型、无法创建任务”的机器上，ZCode 不会启动会话级 MCP 插件宿主（其日志不会出现 `create_record.mcp_config` / `plugin:workbuddy-zcode`），因此包括 provider 登记在内的插件代码都不会执行。该脚本直接启动两区守护进程并写入 provider_config（已登录区用实时目录，未登录区用静态兜底列表），完成后退出（守护进程常驻），重新打开 ZCode 即可看到供应商并创建任务。
+- 新增一次性引导脚本 `scripts/register-provider.mjs`（`npm run bootstrap`）：用于「全新 ZCode 没有任何可用模型」的首次安装场景——此时 ZCode 无法打开会话/任务，不会启动会话级插件宿主，插件无法自行登记供应商。脚本会直接启动两区常驻 shim 守护进程并写入 provider 与模型规则（已登录区用实时目录，未登录区用静态兜底列表），完成后退出；重新打开 ZCode 即可看到 WorkBuddy 供应商并创建任务。之后日常使用与插件升级不再需要该脚本。
 
 ## 1.7.3 (2026-12-22)
 
 ### Fixes
 
-- **修复无系统 Node 的 Windows 上 1.7.1/1.7.2 插件宿主无法启动**：ZCode 的 node 回退（`~/.zcode/cli/node-fallback/v1/node.cmd`）是 Windows 批处理包装，直接以 `command: "node"` spawn 不会执行 `.cmd`（ChildProcess 报 ENOENT/EINVAL），因此没有安装系统 Node 的电脑升级后没有任何 `plugin:workbuddy-zcode` 连接记录、provider 不会更新。manifest 改为 `command: "cmd.exe"` + `args: ["/d", "/s", "/c", "node", "${ZCODE_PLUGIN_ROOT}\lib\index.mjs"]`，由 cmd 解析 PATH 中的 `node.cmd` 回退（有系统 Node 则走系统 Node），同时保留便携性、不依赖 ZCode 安装路径。
+- **修复未安装系统 Node 的 Windows 上插件宿主无法启动**：ZCode 的 node 回退是 `~/.zcode/cli/node-fallback/v1/node.cmd` 批处理包装，Windows 下直接以 `command: "node"` 启动进程不会执行 `.cmd`，导致没有系统 Node 的机器上插件宿主无法启动、供应商不会更新。manifest 改为 `command: "cmd.exe"` + `args: ["/d", "/s", "/c", "node", "${ZCODE_PLUGIN_ROOT}\\lib\\index.mjs"]`，由 `cmd.exe` 解析 PATH 中的 `node.cmd` 回退（有系统 Node 时同样走系统 Node），不依赖 ZCode 安装路径。
 
 ## 1.7.2 (2026-12-21)
 
 ### Fixes
 
-- **未登录 WorkBuddy 的全新 ZCode 也会自动添加供应商**：此前某区未检测到 WorkBuddy 登录态时会跳过 provider 登记并清理旧登记，导致另一台电脑（WorkBuddy 未登录或尚未登录完成）安装后选择器里始终没有 WorkBuddy 供应商。现在即使未登录也会用静态兜底模型列表登记 provider（守护进程在未登录时同样启动并同步），登录/OAuth 后自动刷新为真实模型列表与推理规则，无需重启。
+- **未登录 WorkBuddy 的环境也会先登记供应商**：此前某区未检测到 WorkBuddy 登录态时会跳过 provider 登记并清理旧登记，导致 WorkBuddy 尚未登录的环境安装后模型选择器始终没有 WorkBuddy 供应商。现在即使未登录也会用静态兜底模型列表登记 provider（守护进程在未登录时同样启动并同步）；登录或完成 OAuth 后自动刷新为真实模型列表与推理规则，无需重启。
 
 ## 1.7.1 (2026-12-21)
 
 ### Fixes
 
-- **修复换一台电脑安装后供应商不出现、插件面板「打开」按钮无法打开**：manifest 的 MCP 启动命令原先硬编码了 `D:\Program Files\ZCode\ZCode.exe` 与 `resources/glm/zcode.cjs`，ZCode 安装路径不同的机器上插件宿主根本启动不了（因此 provider 不会登记、MCP App 也连不上）。现改为第三方插件规范写法：`command: "node"`、`args: ["${ZCODE_PLUGIN_ROOT}/lib/index.mjs"]`（ZCode 自带 node 回退运行时，不依赖 ZCode 安装位置）。
+- **修复非默认 ZCode 安装路径下插件宿主无法启动、面板「打开」无法打开**：manifest 的 MCP 启动命令原先硬编码了 `D:\Program Files\ZCode\ZCode.exe` 与 `resources/glm/zcode.cjs`；ZCode 只会为官方市场插件重写宿主路径，第三方插件在 ZCode 安装位置不同的机器上无法启动插件宿主。现改为便携命令，不依赖 ZCode 安装路径；入口文件同时支持被 `node` 直接运行自动调用 `main()`。
 
 ## 1.7.0 (2026-12-21)
 
 ### Fixes
 
-- **新装/无模型 ZCode 自动添加供应商**：provider_config 的读-改-写改为跨进程文件锁串行化，避免国内版/国际版初始化并发写时互相覆盖导致供应商或规则丢失；原子写增加 Windows EPERM/EBUSY 重试。启动时先完成 provider 登记，不再等待慢目录刷新。
-- **修复使用时报 401「missing or invalid Authorization bearer」**：每区密钥持久化到 `secret.<region>`；daemon 重启/状态丢失时优先沿用 provider_config 里已有的 apiKey（ZCode 可能已缓存在内存），并检测密钥不一致时自动对齐重启。真实密钥不再因随机重置而失配。
+- **修复并发写入配置导致供应商或规则丢失**：`provider_config.json` 的读-改-写改为跨进程文件锁串行化，避免国内版/国际版初始化并发写时互相覆盖；原子写增加 Windows EPERM/EBUSY 重试。启动时优先完成 provider 登记，不再等待慢目录刷新。
+- **修复 401「missing or invalid Authorization bearer」**：每区密钥持久化到 `secret.<region>`；守护进程重启/状态丢失时优先沿用 `provider_config.json` 中已有的 apiKey，并检测密钥不一致时自动对齐重启。
 - **国际版模型可选推理等级**：实时目录刷新成功后自动重新生成模型规则；兜底快照行缺元数据时保留已有实时规则（不再把推理档位冲成 `default`）；支持上游单数 `effort` 形态的档位归一化。
 
 ### Features
@@ -56,7 +56,7 @@
 
 ### Fixes
 
-- 修复流式推理被拆成逐字「思考」块的问题：上游流式帧每帧携带 `"tool_calls": []` 占位，ZCode 的 openai-compatible 解析器把它当成工具调用，导致每个推理增量都触发一次 reasoning 块结束/重新开始；兼容代理现在逐帧删除空洞占位字段再转发（保留正文、真实工具调用与 `[DONE]`）。
+- 修复流式推理被拆成逐字「思考」块的问题：上游流式帧每帧携带 `"tool_calls": []` 占位，ZCode 的 openai-compatible 解析器把它当成工具调用，导致每个推理增量都触发一次 reasoning 块结束/重新开始；兼容代理现在逐帧删除空占位字段再转发（保留正文、真实工具调用与 `[DONE]`）。
 - 修复由此导致的会话界面卡顿：ZCode 将每个 reasoning 块持久化为独立 part，逐字拆块会使会话累积数万条 part、拖慢会话快照与渲染投影；修复后每个回合只写入一条 reasoning part。
 
 ## 1.6.0 (2026-12-19)
