@@ -189,6 +189,13 @@ export function exclusionOf(probe, nowMs) {
             // snapshot presented as "no available account". The remedy is to pick a
             // live test model, not to exclude a healthy credential.
             return undefined;
+        case 'model-tier':
+            // The model is not in this account's plan; another account may include it,
+            // but this is not a health failure or a cooldown (#503).
+            return undefined;
+        case 'skipped':
+            // No request was made; this says nothing about the account's health.
+            return undefined;
         default:
             // An outcome this build does not know is treated as unusable rather than
             // as a candidate: billing through a state we cannot interpret is worse

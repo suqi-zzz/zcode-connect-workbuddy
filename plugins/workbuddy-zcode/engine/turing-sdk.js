@@ -52,7 +52,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { windowsRegistryAppExecutable, workbuddyAppExecutableCandidates, } from "./at-rest.js";
+import { correctVersionedExecutable, windowsRegistryAppExecutable, workbuddyAppExecutableCandidates, } from "./at-rest.js";
 import { resolveHostEnvironment } from "./host-environment.js";
 /**
  * 传给 worker 子进程、且必须跨 WSL interop 边界的变量名。
@@ -232,15 +232,23 @@ export function hasTuringSdkBinding(dir, exists = existsSync, platform = process
  * 的铁律，`at-rest.ts` 里已有前科）。
  *
  * 每个注入参数都是测试缝（RELEASING.md §2.5：断言不能钉住跑测试的机器）：
- * `exists` 决定"这份安装里有没有 SDK"，`readRegistryAppPath` 决定注册表答案；
- * 注册表只在 `platform === 'win32'` 时读——否则 macOS 上的单元测试会去 spawn
- * 一个本机根本不存在的 `reg.exe`。
+ * `exists` 决定"这份安装里有没有 SDK"，`readFile` / `readDir` 供版本化布局探针
+ * 读取安装器元数据，`readRegistryAppPath` 决定注册表答案；注册表只在
+ * `platform === 'win32'` 时读——否则 macOS 上的单元测试会去 spawn 一个本机根本
+ * 不存在的 `reg.exe`。
  */
 export function discoverInstalledSdkDir(options = {}) {
     const platform = options.platform ?? process.platform;
     const home = options.home ?? homedir();
     const env = options.env ?? process.env;
     const exists = options.exists ?? existsSync;
+    // 自动发现不传探针，让 at-rest 的完整实现读取 activation.record/versions；
+    // 一旦注入任一文件系统缝，就只使用注入能力，绝不回落真实文件读取开发者的
+    // activation.record/versions。只注入 exists 的旧测试仍不会触碰真实文件。
+    const versionedProbe = options.versionedProbe
+        ?? (options.exists === undefined && options.readFile === undefined && options.readDir === undefined
+            ? undefined
+            : { exists, readFile: options.readFile, readDir: options.readDir });
     const host = options.host ?? resolveHostEnvironment({ platform, env });
     const executables = workbuddyAppExecutableCandidates(platform, home, env, undefined, host);
     if (platform === 'win32') {
@@ -252,13 +260,16 @@ export function discoverInstalledSdkDir(options = {}) {
     }
     const seen = new Set();
     for (const executable of executables) {
-        const dir = installedSdkDirFromExecutable(platform, executable, host);
+        const corrected = platform === 'win32'
+            ? correctVersionedExecutable(platform, executable, versionedProbe)
+            : executable;
+        const dir = installedSdkDirFromExecutable(platform, corrected, host);
         if (dir === undefined || seen.has(dir))
             continue;
         seen.add(dir);
         // exe 本身存在才算一次真实安装：一个不存在的安装目录里的 binding 检查
         // 只是碰运气，而运气不该进发现链。
-        if (!exists(executable))
+        if (!exists(corrected))
             continue;
         if (hasTuringSdkBinding(dir, exists, platform))
             return dir;
@@ -483,7 +494,11 @@ export function createTuringSdk(options = {}) {
             platform,
             home: options.home,
             env,
-            exists,
+            // 保留 undefined：自动发现需要 at-rest 的完整 exists/readFile/readDir 探针，
+            // 不能在这里先回落成 existsSync，否则版本化校正会被降级成只剩 exists。
+            exists: options.exists,
+            readFile: options.readFile,
+            readDir: options.readDir,
             readRegistryAppPath: options.readRegistryAppPath,
             host,
         }) ?? '';

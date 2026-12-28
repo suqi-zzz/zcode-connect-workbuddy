@@ -18,6 +18,8 @@
  *
  * @module dsh-connect-workbuddy/account-pool-run
  */
+import { credentialOwnerOf } from "./auth.js";
+import { isRenewableCredentialOwner } from "./credential-owner.js";
 import { TRANSPORT_COOLDOWN_MS } from "./account-pool.js";
 /**
  * Pause between accounts inside one batch.
@@ -42,15 +44,13 @@ export async function checkinAllAccounts(targets, deps, nowMs = Date.now) {
     const rows = [];
     let issued = 0;
     for (const target of targets) {
-        // An enterprise account has no consumer check-in to claim (see
-        // `WorkBuddyPoolTarget.enterprise`). Reported as `skipped`, not `failed`:
-        // nothing is wrong with the account.
-        if (target.enterprise === true) {
+        if (!isRenewableCredentialOwner(target.credentialOwner)) {
             rows.push({
                 accountId: target.accountId,
                 accountName: target.accountName,
                 status: 'skipped',
-                message: 'enterprise accounts have no daily check-in',
+                message: 'desktop/import credential is read-only; check in in the WorkBuddy app',
+                reason: 'read-only',
             });
             continue;
         }
@@ -76,12 +76,20 @@ async function checkinOne(target, deps) {
     if (credential === undefined) {
         return { ...base, status: 'failed', message: 'no stored credential for this account' };
     }
+    if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+        return { ...base, status: 'skipped', message: 'desktop/import credential is read-only; check in in the WorkBuddy app', reason: 'read-only' };
+    }
     try {
         const status = await deps.fetchCheckinStatus(credential);
         // Not active (an upstream-declared closed window) is reported as `failed`
         // rather than `already`: claiming is impossible, and saying "already
         // checked in" would be a different, wrong claim.
         if (!status.active) {
+            // enterpriseId is only a hint: personal accounts can carry a stale or
+            // upstream-assigned value. The activity status is authoritative (#504).
+            if (credential.enterpriseId !== undefined && credential.enterpriseId !== '') {
+                return { ...base, status: 'skipped', message: 'enterprise accounts have no daily check-in', reason: 'unsupported' };
+            }
             return { ...base, status: 'failed', message: 'check-in activity is not active' };
         }
         if (status.todayCheckedIn)
@@ -133,6 +141,12 @@ modelId, deps,
 onRow) {
     const rows = [];
     for (const [index, target] of targets.entries()) {
+        if (!isRenewableCredentialOwner(target.credentialOwner)) {
+            const row = skippedTestRow(target, modelId);
+            rows.push(row);
+            onRow?.(row);
+            continue;
+        }
         if (index > 0)
             await (deps.wait ?? defaultWait)(POOL_BATCH_GAP_MS);
         const row = await testOne(target, modelId, deps);
@@ -142,6 +156,19 @@ onRow) {
         onRow?.(row);
     }
     return rows;
+}
+/** A read-only account's visible row: no request was sent, but the user needs feedback. */
+function skippedTestRow(target, modelId) {
+    return {
+        accountId: target.accountId,
+        accountName: target.accountName,
+        result: {
+            modelId,
+            outcome: 'skipped',
+            status: 0,
+            message: 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out',
+        },
+    };
 }
 /** One account's probe, reduced to its row. */
 async function testOne(target, modelId, deps) {
@@ -180,6 +207,17 @@ async function testOne(target, modelId, deps) {
                 modelId,
                 outcome: 'credential-rejected',
                 message: 'no stored credential for this account',
+            },
+        };
+    }
+    if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+        return {
+            ...base,
+            result: {
+                modelId,
+                outcome: 'skipped',
+                status: 0,
+                message: 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out',
             },
         };
     }

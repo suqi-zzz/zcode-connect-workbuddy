@@ -345,6 +345,8 @@ export function cooldownOf(input) {
 export function outcomeOfFailure(status, body) {
     if (status === 401 || status === 403) {
         const kind = classifyUpstreamError(status, body);
+        if (kind === 'model_tier')
+            return 'model-tier';
         if (kind === 'policy_reject')
             return 'policy-rejected';
         if (kind === 'account_restricted')
@@ -366,6 +368,7 @@ export function outcomeOfFailure(status, body) {
     switch (classifyUpstreamError(status, body)) {
         case 'soft_rate': return 'rate-limited';
         case 'model_busy': return 'model-busy';
+        case 'model_tier': return 'model-tier';
         case 'hard_credit': return 'out-of-credit';
         case 'session_dead': return 'credential-rejected';
         case 'account_restricted': return 'account-restricted';

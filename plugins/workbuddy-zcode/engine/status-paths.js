@@ -14,6 +14,23 @@
 import { parseUpstreamResetAt, redactUpstreamText } from "./probe.js";
 /** Plugin-owned usage endpoint consumed by its browser half. */
 export const WORKBUDDY_USAGE_PATH = '/plugins/dsh-connect-workbuddy/usage';
+export const SESSION_ACCOUNT_PATH = '/plugins/dsh-connect-workbuddy/session-account';
+/**
+ * Per-session, per-region selected credit balance.
+ *
+ * A protected POST carrying only the live session id. The Host resolves the
+ * session's OWN choice (manual preference, automatic binding, or the global
+ * account a following session would bill next) and reads credits for that ONE
+ * account. It never enumerates account balances and never starts an extra
+ * all-account poll; the per-account table stays behind the open panel route.
+ */
+export const SESSION_ACCOUNT_BALANCE_PATH = '/plugins/dsh-connect-workbuddy/session-account-balance';
+/**
+ * Private local account-alias endpoint (#541): POST + loopback + session
+ * admission. Keys aliases by region + stable account id; never touches the
+ * upstream account, credentials, pool order or what the model sees.
+ */
+export const ACCOUNT_ALIAS_PATH = '/plugins/dsh-connect-workbuddy/account-alias';
 /**
  * Per-account credit balances for one region, read ONLY while the composer
  * panel is open.
@@ -204,7 +221,7 @@ export function poolActionOf(url) {
         return undefined;
     const value = new URLSearchParams(url.slice(at + 1)).get(WORKBUDDY_POOL_ACTION_PARAM);
     return value === 'checkin' || value === 'test' || value === 'remove'
-        || value === 'growth-redeem' || value === 'growth-activity' ? value : undefined;
+        || value === 'growth-redeem' || value === 'growth-activity' || value === 'travel' ? value : undefined;
 }
 /** Query parameter naming ONE pool account a per-row request addresses. */
 export const WORKBUDDY_POOL_ACCOUNT_PARAM = 'accountId';
@@ -637,15 +654,31 @@ export function nextRegionModels(value, region, models) {
     });
 }
 /**
+ * An older card replaces the pool without knowing these two CN switches.
+ * Keep only omitted switches, not arbitrary nested keys: an explicit false
+ * must win, and owners of maps must still be able to remove entries.
+ */
+export function preserveCascadeSwitches(previous, pool) {
+    if (!isRecord(previous))
+        return pool;
+    const next = { ...pool };
+    for (const key of ['cascadeGuard', 'autoWaitForReset']) {
+        if (next[key] === undefined && typeof previous[key] === 'boolean')
+            next[key] = previous[key];
+    }
+    return next;
+}
+/**
  * Build the next `regions` settings value for a POOL-PREFERENCES save.
  *
  * Same reasoning as {@link nextRegionModels}: the pool is one field of a slot
  * that also holds the model list, so the merge starts from the existing slot.
  */
 export function nextRegionPool(value, region, pool) {
+    const slot = regionSlotOf(value, region);
     return nextRegionSlots(regionsMapOf(value), region, {
-        ...regionSlotOf(value, region),
-        pool,
+        ...slot,
+        pool: region === 'cn' ? preserveCascadeSwitches(slot.pool, pool) : pool,
     });
 }
 export function nextRegionEnabled(value, region, enabled) {

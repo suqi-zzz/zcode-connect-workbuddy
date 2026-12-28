@@ -26,7 +26,9 @@
  *
  * @module dsh-connect-workbuddy/web-search
  */
-import { globalBase, regionOf } from './upstream.js';
+import { credentialOwnerOf } from "./auth.js";
+import { isRenewableCredentialOwner } from "./credential-owner.js";
+import { globalBase, regionOf } from "./upstream.js";
 /** 本 provider 注册的 id。与任何第三方插件的 id 都不相同，避免撞车。 */
 export const WORKBUDDY_SEARCH_PROVIDER_ID = 'dsh-connect-workbuddy-search';
 /** 展示在宿主设置页下拉框里的名字。 */
@@ -417,7 +419,9 @@ export function createWorkBuddySearchProvider(deps) {
             const agentic = deps.agentic?.() === true;
             const maxChars = deps.maxContentChars?.() ?? DEFAULT_MAX_CONTENT_CHARS;
             return await withFreshCredential(deps, request.llmProvider, signal, async (ctx) => agentic
-                ? await callAgentic(ctx, query, signal, maxChars)
+                ? !isRenewableCredentialOwner(credentialOwnerOf(ctx.credential))
+                    ? Promise.reject(new WorkBuddyWebSearchError('WorkBuddy agentic search requires a plugin-owned OAuth credential; desktop/import credentials are read-only', 'WB_SEARCH_READ_ONLY_CREDENTIAL', 409))
+                    : await callAgentic(ctx, query, signal, maxChars)
                 : await callSnippet(ctx, query, request.maxResults, signal));
         },
     };

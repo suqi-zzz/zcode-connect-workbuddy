@@ -1156,6 +1156,25 @@ function vaultRootToHarden(dir) {
  * child process. `resolveAtRestKey` is injectable so the encrypted path is
  * testable without a real desktop install.
  */
+/**
+ * Node's fs error messages repeat the path on newer runtimes (Node 26 emits
+ * `EISDIR: illegal operation on a directory, open '<path>'`). Diagnostics
+ * already print the path on its own line, so strip the redundant `, open
+ * '<path>'` clause and any remaining occurrence before showing the message.
+ * The error code and its actual reason (EISDIR / EACCES / …) are preserved.
+ */
+function readErrorMessageWithoutPath(error, path) {
+    const raw = error instanceof Error ? error.message : String(error);
+    if (path === '')
+        return raw;
+    const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return raw
+        .replace(new RegExp(`,\\s*open\\s*(['"]?)${escaped}\\1`, 'gi'), '')
+        .split(path).join('')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/[,\s]+$/u, '')
+        .trim();
+}
 async function probeAuthFile(path, resolveAtRestKey) {
     let text;
     try {
@@ -1170,8 +1189,9 @@ async function probeAuthFile(path, resolveAtRestKey) {
                 // file or directory, open '<path>'"), and the card already prints that
                 // path on its own line — carrying it here rendered the same string
                 // twice in a row. A genuine read error (EACCES, EISDIR) says something
-                // the reason alone does not, so only that one is kept.
-                ...missing ? {} : { message: error instanceof Error ? error.message : String(error) },
+                // the reason alone does not, so only that one is kept — WITHOUT echoing
+                // the path, which Node 26 started including for EISDIR/EACCES too.
+                ...missing ? {} : { message: readErrorMessageWithoutPath(error, path) },
             },
         };
     }
@@ -1914,6 +1934,20 @@ export class WorkBuddyCredentialStore {
             return error instanceof Error ? error.message : String(error);
         }
     }
+    /** The saved selection without the pool's runtime override, no refresh. */
+    async savedCredential() {
+        return this.savedCredentialOf(await this.readAll());
+    }
+    savedCredentialOf(credentials) {
+        // A saved account can disappear when WorkBuddy replaces its login or
+        // cleans up backups. Do NOT silently fall back to a different account: that
+        // would bill a different account than the one the user selected. Return
+        // undefined so the caller surfaces "no signed-in account" and the user can
+        // re-select instead of the plugin quietly switching accounts.
+        if (this.accountId === undefined)
+            return this.preferred(credentials);
+        return credentials.find(credential => workbuddyAccountId(credential) === this.accountId);
+    }
     /** The freshest stored credential for the current selection, no refresh. */
     async current() {
         const credentials = await this.readAll();
@@ -1928,14 +1962,7 @@ export class WorkBuddyCredentialStore {
             if (rotated !== undefined)
                 return rotated;
         }
-        if (this.accountId === undefined)
-            return this.preferred(credentials);
-        // A saved account can disappear when WorkBuddy replaces its login or
-        // cleans up backups. Do NOT silently fall back to a different account: that
-        // would bill a different account than the one the user selected. Return
-        // undefined so the caller surfaces "no signed-in account" and the user can
-        // re-select instead of the plugin quietly switching accounts.
-        return credentials.find(credential => workbuddyAccountId(credential) === this.accountId);
+        return this.savedCredentialOf(credentials);
     }
     /**
      * Set (or clear) the pool's RUNTIME account override.
@@ -2675,7 +2702,7 @@ export class WorkBuddyCredentialStore {
                     path,
                     source: 'dsh',
                     reason: 'unreadable',
-                    message: error instanceof Error ? error.message : String(error),
+                    message: readErrorMessageWithoutPath(error, path),
                 });
                 continue;
             }
@@ -2712,7 +2739,7 @@ export class WorkBuddyCredentialStore {
                             path,
                             source: 'dsh',
                             reason: 'unreadable',
-                            message: error instanceof Error ? error.message : String(error),
+                            message: readErrorMessageWithoutPath(error, path),
                         });
                     }
                     continue;

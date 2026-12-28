@@ -26,7 +26,10 @@ import {
 import { readAutoCheckinState, writeAutoCheckinState } from '../engine/auto-checkin-store.js'
 import { readGrowthState, writeGrowthState } from '../engine/growth-state-store.js'
 import { markDoneToday } from '../engine/daily-done-store.js'
-import { growthHostOf } from '../engine/upstream.js'
+import { growthHostOf, isTravelNoBuddyError } from '../engine/upstream.js'
+import { credentialOwnerOf, WorkBuddyReadOnlyCredentialError } from '../engine/auth.js'
+import { isRenewableCredentialOwner } from '../engine/credential-owner.js'
+import { runTravelAll } from '../engine/growth-travel.js'
 import { isRouterModelId } from '../engine/native-modality.js'
 import { getSetting, earlyRefreshFor } from './settings.mjs'
 import { poolAccountRows } from './account-runtime.mjs'
@@ -41,8 +44,13 @@ export function regionAccountTargets(rows) {
   return (Array.isArray(rows) ? rows : []).map(row => ({
     accountId: row.id,
     accountName: row.accountName || row.id,
+    credentialOwner: row.credentialOwner ?? 'desktop',
     ...(row.enterprise === true ? { enterprise: true } : {}),
   }))
+}
+
+function isRenewableTarget(target) {
+  return isRenewableCredentialOwner(target?.credentialOwner ?? 'desktop')
 }
 
 export async function listEngineAccounts(engine, region) {
@@ -82,11 +90,20 @@ function growthModelFor(engine, region) {
 export async function runGrowthBatch(engine, region, cap, targets) {
   const store = regionStore(engine, region)
   const client = engine.client
-  const list = targets ?? regionAccountTargets(await poolAccountRows(region, store))
+  const all = targets ?? regionAccountTargets(await poolAccountRows(region, store))
+  const list = all.filter(isRenewableTarget)
+  const readOnly = all.filter(target => !isRenewableTarget(target))
+  const readOnlyMessage = 'desktop/import credential is read-only; run growth actions in the WorkBuddy app or use plugin OAuth'
   let rows
   if (cap === 'growth-redeem') {
     rows = await redeemGrowthAll(list, {
-      credentialFor: id => store.credentialForUse(id),
+      credentialFor: async id => {
+        const credential = await store.credentialForUse(id)
+        if (credential !== undefined && !isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+          throw new WorkBuddyReadOnlyCredentialError(credentialOwnerOf(credential) === 'desktop' ? 'desktop' : 'import')
+        }
+        return credential
+      },
       readStreak: credential => client.fetchGrowthStreak(credential),
       redeem: (credential, tier) => client.redeemGrowthTier(credential, tier),
     })
@@ -95,6 +112,9 @@ export async function runGrowthBatch(engine, region, cap, targets) {
     rows = await activateGrowthAll(list, async (accountId) => {
       const credential = await store.credentialForUse(accountId)
       if (credential === undefined) return { status: 'failed', reason: 'no stored credential' }
+      if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+        return { status: 'failed', reason: 'desktop/import credential is read-only; activate in the WorkBuddy app' }
+      }
       const host = growthHostOf(credential)
       return await activateGrowth({
         base: host,
@@ -111,7 +131,29 @@ export async function runGrowthBatch(engine, region, cap, targets) {
   try {
     await markDoneToday(cap, region, settledGrowthIds(rows, cap))
   } catch { /* ignore */ }
-  return rows
+  // 手动批次里为只读账号补一条 skipped 行（不落今日完成集合）；自动化路径传入时只含可续期目标。
+  const readOnlyRows = readOnly.map(target => ({
+    accountId: target.accountId,
+    accountName: target.accountName,
+    status: 'skipped',
+    message: readOnlyMessage,
+    reason: 'read-only',
+  }))
+  return [...rows, ...readOnlyRows]
+}
+
+export async function runTravelBatch(engine, region, targets) {
+  const store = regionStore(engine, region)
+  const client = engine.client
+  const all = targets ?? regionAccountTargets(await poolAccountRows(region, store))
+  return runTravelAll(all, {
+    credentialFor: id => store.credentialForUse(id),
+    readStatus: credential => client.fetchTravelStatus(credential),
+    readLocations: credential => client.fetchTravelConfig(credential),
+    depart: (credential, locationId) => client.departTravel(credential, locationId),
+    claim: (credential, recordId) => client.claimTravel(credential, recordId),
+    isNoBuddy: isTravelNoBuddyError,
+  })
 }
 
 /** 一次后台 tick（导出供测试/手动触发；永不抛出）。 */
@@ -175,6 +217,28 @@ export async function runAutoTick(engine, region, state, logger, options = {}) {
     }
   }
 
+  // 2.8) 国内版猫猫旅行（5.43.4）：默认关闭，每 30 分钟检查一次。
+  if (region === 'cn' && getSetting('growthTravelCn') === true && state.travelRunning !== true) {
+    const TRAVEL_IDLE_MS = 30 * 60_000
+    if (now - (state.lastTravelAt ?? 0) >= TRAVEL_IDLE_MS) {
+      state.lastTravelAt = now
+      state.travelRunning = true
+      try {
+        const rows = await poolAccountRows(region, store)
+        const targets = regionAccountTargets(rows)
+        if (targets.length > 0) {
+          const results = await runTravelBatch(engine, region, targets)
+          const acted = results.filter(row => row.status === 'departed' || row.status === 'claimed').length
+          logger?.info?.(`workbuddy: 猫猫旅行（${region}）完成 ${results.length} 个账号，${acted} 个有动作`)
+        }
+      } catch (error) {
+        logger?.warn?.(`workbuddy: 猫猫旅行 tick 失败（${region}）${error?.message ?? error}`)
+      } finally {
+        state.travelRunning = false
+      }
+    }
+  }
+
   // 3) 成长任务：兑换成长奖励 / 点亮今日活跃（两区，各自开关）。
   const growthCaps = [
     ['growth-redeem', 'growthRedeem'],
@@ -183,7 +247,7 @@ export async function runAutoTick(engine, region, state, logger, options = {}) {
   for (const [cap, settingKey] of growthCaps) {
     if (getSetting(settingKey) !== true) continue
     const rows = await poolAccountRows(region, store)
-    const targets = regionAccountTargets(rows).map(row => ({ accountId: row.accountId, accountName: row.accountName }))
+    const targets = regionAccountTargets(rows).filter(isRenewableTarget)
     if (targets.length === 0) continue
     const stored = await readGrowthState(cap, region)
     const current = stored === undefined || stored.day !== today ? emptyAutoCheckinState(today) : stored

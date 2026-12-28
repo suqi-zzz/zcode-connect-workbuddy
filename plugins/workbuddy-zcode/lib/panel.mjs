@@ -146,6 +146,7 @@ function accountsCardSkeleton(region) {
           ${btn('batch-test', '批量测试')}
           ${btn('growth-redeem', '成长兑换')}
           ${btn('growth-activity', '点亮活跃')}
+          ${region === 'cn' ? btn('growth-travel', '派猫旅行') : ''}
           ${btn('ledger', '积分账本')}
           ${btn('oauth-poll', '轮询登录结果')}
           ${btn('export', '导出凭据')}
@@ -253,7 +254,7 @@ export function renderPanelHtml(state) {
   const settings = state?.settings ?? { values: {}, meta: {}, sources: {}, selectedAccount: {} }
   const anyLoggedIn = order.some(r => regions[r]?.loggedIn === true)
   const anyExpired = order.some(r => regions[r]?.credentialExpired === true)
-  const version = state?.version ?? '1.7.7'
+  const version = state?.version ?? '1.7.8'
 
   const clientScript = String.raw`
 (() => {
@@ -300,7 +301,7 @@ export function renderPanelHtml(state) {
   async function connect() {
     try {
       await call('ui/initialize', {
-        appInfo: { name: 'workbuddy-status', version: '1.7.7' },
+        appInfo: { name: 'workbuddy-status', version: '1.7.8' },
         appCapabilities: {},
         protocolVersion: '2025-06-18',
       }, 3000);
@@ -645,7 +646,10 @@ export function renderPanelHtml(state) {
         row.appendChild(el('div', 'avatar', avatarLetter(account.name, account.id)));
         const main = el('div', 'acct-main');
         const top = el('div', 'acct-top');
-        top.appendChild(el('span', 'acct-name', account.name || '未命名账号'));
+        const displayName = account.alias ? (account.alias + (account.name ? ' · ' + account.name : '')) : (account.name || '未命名账号');
+        const nameSpan = el('span', 'acct-name', displayName);
+        if (account.alias && account.name) nameSpan.title = account.name;
+        top.appendChild(nameSpan);
         if (account.selected === true) top.appendChild(badgeNode('当前', 'accent'));
         top.appendChild(badgeNode(ownerLabel(account.owner), ownerTone(account.owner)));
         if (account.enterprise === true) top.appendChild(badgeNode('企业版', 'neutral'));
@@ -668,6 +672,12 @@ export function renderPanelHtml(state) {
         main.appendChild(metaLine);
         row.appendChild(main);
         const actions = el('div', 'acct-actions');
+        const aliasBtn = el('button', 'btn sm', '改名');
+        aliasBtn.type = 'button';
+        aliasBtn.addEventListener('click', () => {
+          performAccountAction(region, 'edit-alias', { accountId: account.id, name: account.name, alias: account.alias || '' });
+        });
+        actions.appendChild(aliasBtn);
         if (account.selected !== true) {
           const setBtn = el('button', 'btn sm', '设为当前');
           setBtn.type = 'button';
@@ -896,7 +906,10 @@ export function renderPanelHtml(state) {
       case 'batch-test': return '批量测试失败';
       case 'growth-redeem': return '成长兑换失败';
       case 'growth-activity': return '点亮活跃失败';
+      case 'growth-travel': return '猫猫旅行失败';
       case 'ledger': return '读取积分账本失败';
+      case 'edit-alias': return '设置账号别名失败';
+      case 'set-alias': return '设置账号别名失败';
       case 'oauth-start': return '发起登录失败';
       case 'oauth-poll': return '查询登录结果失败';
       case 'export': return '导出凭据失败';
@@ -929,7 +942,8 @@ export function renderPanelHtml(state) {
         counts.skipped++;
         label = '已跳过';
         tone = 'warn';
-        detail = row.message === 'enterprise accounts have no daily check-in' ? '企业账号无每日签到' : cleanMessage(row.message);
+        detail = row.message === 'enterprise accounts have no daily check-in' ? '企业账号无每日签到'
+          : (String(row.message || '').includes('read-only') ? '桌面端/导入凭据只读，已跳过' : cleanMessage(row.message));
       } else {
         counts.failed++;
         detail = cleanMessage(row.message || '未知错误');
@@ -967,9 +981,15 @@ export function renderPanelHtml(state) {
         detail = bits.join(' · ');
       } else if (row.status === 'skipped') {
         counts.skipped++;
-        label = isActivity ? '今日已点亮' : '暂无可兑';
-        tone = 'neutral';
-        if (!isActivity) detail = '暂无可兑换档位';
+        if (row.reason === 'read-only' || String(row.message || '').includes('read-only')) {
+          label = '已跳过';
+          tone = 'neutral';
+          detail = '桌面端/导入凭据只读，请在客户端操作或使用插件 OAuth 账号';
+        } else {
+          label = isActivity ? '今日已点亮' : '暂无可兑';
+          tone = 'neutral';
+          if (!isActivity) detail = '暂无可兑换档位';
+        }
       } else {
         counts.failed++;
         detail = cleanMessage(row.message || '未知错误');
@@ -983,6 +1003,50 @@ export function renderPanelHtml(state) {
     return {
       tone: counts.failed > 0 ? (counts.done > 0 ? 'warn' : 'err') : 'ok',
       title: (isActivity ? '点亮今日活跃' : '成长兑换') + (rows.length > 0 ? '完成 · ' + (parts.length > 0 ? parts.join(' · ') : '无结果') : '：没有可处理的账号'),
+      body: rows.length > 0 ? list : null,
+    };
+  }
+  function travelSpec(rows) {
+    const counts = { acted: 0, traveling: 0, skipped: 0, failed: 0 };
+    const list = el('div', 'list');
+    rows.forEach(row => {
+      let label = '失败';
+      let tone = 'err';
+      const bits = [];
+      if (row.status === 'departed') {
+        counts.acted++;
+        label = '已出发'; tone = 'ok';
+        if (row.location) bits.push(row.location);
+      } else if (row.status === 'claimed') {
+        counts.acted++;
+        label = '已领取奖励'; tone = 'ok';
+        if (typeof row.credit === 'number') bits.push('+' + fmtNum(row.credit) + ' 积分');
+        if (row.location) bits.push('已派出：' + row.location);
+      } else if (row.status === 'traveling') {
+        counts.traveling++;
+        label = '旅行中'; tone = 'info';
+        if (row.location) bits.push(row.location);
+        if (typeof row.remainingMs === 'number') bits.push('约 ' + Math.max(1, Math.ceil(row.remainingMs / 60000)) + ' 分钟后到达');
+      } else if (row.status === 'skipped') {
+        counts.skipped++;
+        label = '已跳过'; tone = 'neutral';
+        bits.push(row.reason === 'no-active-buddy' ? '尚未领养猫咪'
+          : row.reason === 'daily-limit-reached' ? '今日旅行次数已用完'
+          : cleanMessage(row.message || '跳过'));
+      } else {
+        counts.failed++;
+        bits.push(cleanMessage(row.message || '未知错误'));
+      }
+      list.appendChild(listRow(row.accountName || shortId(row.accountId), bits.join(' · '), [badgeNode(label, tone)]));
+    });
+    const parts = [];
+    if (counts.acted) parts.push('有动作 ' + counts.acted);
+    if (counts.traveling) parts.push('旅行中 ' + counts.traveling);
+    if (counts.skipped) parts.push('跳过 ' + counts.skipped);
+    if (counts.failed) parts.push('失败 ' + counts.failed);
+    return {
+      tone: counts.failed > 0 ? (counts.acted + counts.traveling > 0 ? 'warn' : 'err') : 'ok',
+      title: rows.length > 0 ? '猫猫旅行完成 · ' + (parts.length > 0 ? parts.join(' · ') : '无结果') : '没有可处理的账号',
       body: rows.length > 0 ? list : null,
     };
   }
@@ -1038,6 +1102,8 @@ export function renderPanelHtml(state) {
   function outcomeMeta(outcome) {
     switch (outcome) {
       case 'ok': return { label: '可用', tone: 'ok' };
+      case 'skipped': return { label: '已跳过', tone: 'neutral' };
+      case 'model-tier': return { label: '套餐不含该模型', tone: 'warn' };
       case 'rate-limited': return { label: '被限流', tone: 'warn' };
       case 'model-busy': return { label: '模型繁忙', tone: 'warn' };
       case 'out-of-credit': return { label: '积分耗尽', tone: 'err' };
@@ -1069,8 +1135,11 @@ export function renderPanelHtml(state) {
         if (typeof result.status === 'number' && result.status > 0) bits.push('HTTP ' + result.status);
         const reason = result.reason || result.message;
         if (reason && !/^credit\s/i.test(textOf(reason))) {
-          const cleaned = cleanMessage(reason);
-          if (cleaned && cleaned !== meta.label) bits.push(cleaned);
+          if (result.outcome === 'skipped' && textOf(reason).includes('read-only')) bits.push('桌面端/导入凭据只读，已跳过');
+          else {
+            const cleaned = cleanMessage(reason);
+            if (cleaned && cleaned !== meta.label) bits.push(cleaned);
+          }
         }
       }
       list.appendChild(listRow(row.accountName || shortId(row.accountId), bits.join(' · '), [badgeNode(meta.label, meta.tone)]));
@@ -1090,6 +1159,27 @@ export function renderPanelHtml(state) {
     const slot = document.querySelector('[data-result="accounts:' + region + '"]');
     const importInput = document.querySelector('[data-import-input="' + region + '"]');
     try {
+      if (action === 'edit-alias') {
+        const alias = await askInput({
+          title: '账号别名',
+          message: '给「' + (extra.name || shortId(extra.accountId)) + '」设置本机显示别名（1–32 个字符；留空清除）。\n别名只保存在本机，不会修改上游账号或发送给模型。',
+          placeholder: '留空清除别名',
+          value: extra.alias || '',
+          confirmText: '保存',
+        });
+        if (alias === null) return;
+        setLoading(slot, '正在保存别名…');
+        const text = await callTool('workbuddy_set_account_alias', { region: region, accountId: extra.accountId, alias: alias }, 20000);
+        const data = parseJson(text);
+        const refreshed = await safeRefreshAll();
+        const stored = data && typeof data.alias === 'string' ? data.alias : String(alias).trim();
+        showResult(slot, noteRefresh({
+          tone: 'ok',
+          title: stored ? '已设置别名：' + stored : '已清除别名',
+          subtitle: '别名仅保存在本机',
+        }, refreshed));
+        return;
+      }
       if (action === 'set-account') {
         setLoading(slot, '正在切换账号…');
         await callTool('workbuddy_set_account', { region: region, accountId: extra.accountId }, 20000);
@@ -1235,6 +1325,17 @@ export function renderPanelHtml(state) {
           return;
         }
         showResult(slot, growthSpec(data.rows, isActivity));
+        return;
+      }
+      if (action === 'growth-travel') {
+        setLoading(slot, '正在推进猫猫旅行…');
+        const text = await callTool('workbuddy_growth', { region: region, action: 'travel' }, 120000);
+        const data = parseJson(text);
+        if (!data || !Array.isArray(data.rows)) {
+          showResult(slot, { tone: 'info', title: '猫猫旅行', subtitle: visibleText(text) });
+          return;
+        }
+        showResult(slot, travelSpec(data.rows));
         return;
       }
       if (action === 'ledger') {

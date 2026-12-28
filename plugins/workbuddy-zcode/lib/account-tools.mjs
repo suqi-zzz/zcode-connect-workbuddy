@@ -23,9 +23,12 @@ import { readProviderRule, syncProvider, writeSelection, clearSelection } from '
 import { readState, regionSpec, REGIONS, PLUGIN_ROOT, DAEMON_LOG } from './workbuddy.mjs'
 import { describeSettings, updateSettings, setSelectedAccount, selectedAccountFor, getSetting } from './settings.mjs'
 import { accountRowUsable, poolAccountRows, resolveProbeTargetModelFor } from './account-runtime.mjs'
-import { runCheckinBatch, runGrowthBatch, listEngineAccounts, regionAccountTargets } from './auto-tasks.mjs'
+import { runCheckinBatch, runGrowthBatch, runTravelBatch, listEngineAccounts, regionAccountTargets } from './auto-tasks.mjs'
 import { testAllAccounts } from '../engine/account-pool-run.js'
-import { probeModel, resolveProbeInputTokens } from '../engine/probe.js'
+import { probeModel, resolveProbeInputTokens, parseUpstreamResetAt } from '../engine/probe.js'
+import { createCascadeGuard } from '../engine/cascade-guard.js'
+import { rateResetAt } from '../engine/cascade-policy.js'
+import { businessCodeOf } from '../engine/upstream.js'
 import { writePoolProbes, writePoolCredits } from '../engine/account-pool-store.js'
 import { probeUpdatesOf } from '../engine/account-pool-run.js'
 import { measureTps } from '../engine/tps.js'
@@ -35,8 +38,10 @@ import { imageDefaultFor } from '../engine/native-modality.js'
 import { effectiveModelFlags } from './model-rules.mjs'
 import { syncRegionArtifacts } from './region-sync.mjs'
 import { selectPromoBadge, selectPromoMultiplier } from '../engine/promo.js'
-import { isReadOnlyCredentialError, WorkBuddyReadOnlyCredentialError, workbuddyAccountId } from '../engine/auth.js'
+import { isReadOnlyCredentialError, WorkBuddyReadOnlyCredentialError, workbuddyAccountId, credentialOwnerOf } from '../engine/auth.js'
+import { isRenewableCredentialOwner } from '../engine/credential-owner.js'
 import { recordLedgerReading, ledgerStatsFor } from './ledger.mjs'
+import { accountAliases } from '../engine/account-alias-store.js'
 
 /** 福利状态的中文说法（benefitOf 返回的 state 是内部枚举）。 */
 function benefitStateText(state) {
@@ -72,6 +77,33 @@ function redact(value, depth = 0) {
     out[key] = redact(item, depth + 1)
   }
   return out
+}
+
+const READ_ONLY_PROBE_MESSAGE = 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out'
+const READ_ONLY_TPS_MESSAGE = 'desktop/import credential is read-only; speed probe skipped so the WorkBuddy app is not signed out'
+
+function isRenewableCredential(credential) {
+  try { return isRenewableCredentialOwner(credentialOwnerOf(credential)) } catch { return false }
+}
+
+function readOnlyWriteMessage(region, action) {
+  return `${regionSpec(region).label}当前账号是桌面端/导入只读凭据，不能由插件${action}；请在 WorkBuddy 客户端操作，或使用插件 OAuth 登录的可续期账号`
+}
+
+let sharedCascadeGuard
+function cascadeGuardFor(region) {
+  if (region !== 'cn' || getSetting('accountPool') !== true || getSetting('cascadeGuardCn') === false) return undefined
+  sharedCascadeGuard ??= createCascadeGuard()
+  return sharedCascadeGuard
+}
+
+async function limitCascadeOn6004(region, guard, modelId, accountId, result) {
+  if (!guard || !result || result.outcome !== 'rate-limited' || !result.message) return false
+  if (businessCodeOf(result.message) !== 6004) return false
+  const now = Date.now()
+  const retryAt = Math.max(result.retryAtMs ?? 0, parseUpstreamResetAt(result.message) ?? 0)
+  await guard.limit(modelId, accountId, retryAt > now ? retryAt : rateResetAt(result.message, undefined, now), 'probe')
+  return true
 }
 
 function regionOf(args) {
@@ -269,8 +301,19 @@ export function accountTools(engines, options = {}) {
     async execute(args, exec) {
       const region = regionOf(args)
       const { engine, credential } = await credentialOf(engines, region)
+      if (!isRenewableCredential(credential)) {
+        return JSON.stringify({ modelId: String(args.model), outcome: 'skipped', status: 0, message: READ_ONLY_PROBE_MESSAGE }, null, 2)
+      }
       const inputTokens = args.inputTokens ?? resolveProbeInputTokens(getSetting('probeInputTokens'))
+      const guard = cascadeGuardFor(region)
+      if (guard) {
+        const accountId = workbuddyAccountId(credential)
+        if (!await guard.canProbe(String(args.model), accountId)) {
+          return JSON.stringify({ modelId: String(args.model), outcome: 'skipped', status: 0, message: '国内池冷却或等待对话恢复，已跳过本次测试。' }, null, 2)
+        }
+      }
       const result = await probeModel({ client: engine.client, credential, modelId: String(args.model), inputTokens, signal: exec?.signal })
+      if (guard) await limitCascadeOn6004(region, guard, String(args.model), workbuddyAccountId(credential), result)
       return JSON.stringify(redact(result), null, 2)
     },
   })
@@ -291,6 +334,9 @@ export function accountTools(engines, options = {}) {
     async execute(args, exec) {
       const region = regionOf(args)
       const { engine, credential } = await credentialOf(engines, region)
+      if (!isRenewableCredential(credential)) {
+        return JSON.stringify({ modelId: String(args.model), outcome: 'skipped', samples: 0, message: READ_ONLY_TPS_MESSAGE }, null, 2)
+      }
       const sample = await measureTps({
         client: engine.client,
         credential,
@@ -357,6 +403,7 @@ export function accountTools(engines, options = {}) {
     async execute(args, exec) {
       const region = regionOf(args)
       const { engine, credential } = await credentialOf(engines, region)
+      if (!isRenewableCredential(credential)) throw new Error(readOnlyWriteMessage(region, '签到'))
       const result = await engine.client.claimDailyCheckin(credential, exec?.signal)
       return JSON.stringify(redact(result), null, 2)
     },
@@ -382,6 +429,7 @@ export function accountTools(engines, options = {}) {
       const now = Date.now()
       const claimable = claimableBenefits(list, now)
       if (args?.claim === true) {
+        if (!isRenewableCredential(credential)) throw new Error(readOnlyWriteMessage(region, '领取福利'))
         if (claimable.length === 0) return '当前没有可领取的活动'
         const first = claimable[0]
         await engine.client.claimBenefit(credential, first.kind)
@@ -430,6 +478,7 @@ export function accountTools(engines, options = {}) {
         const engine = engines[region]
         if (!engine) { out[region] = { error: '引擎未装载' }; continue }
         const rows = await listEngineAccounts(engine, region)
+        const aliases = await accountAliases().list(region).catch(() => ({}))
         const now = Date.now()
         const accounts = []
         const creditReadings = []
@@ -439,6 +488,7 @@ export function accountTools(engines, options = {}) {
           const item = {
             id: row.id,
             name: row.accountName || '',
+            ...(typeof aliases[row.id] === 'string' && aliases[row.id] !== '' ? { alias: aliases[row.id] } : {}),
             domain: row.domain || '',
             source: row.source || '',
             owner: row.credentialOwner || 'unknown',
@@ -574,7 +624,7 @@ export function accountTools(engines, options = {}) {
       if (!engine) throw new Error(`${regionSpec(region).label}引擎未装载`)
       const store = engine.store?.stores?.[region] ?? engine.store
       const rows = await poolAccountRows(region, store)
-      const targets = regionAccountTargets(rows).map(row => ({ accountId: row.accountId, accountName: row.accountName }))
+      const targets = regionAccountTargets(rows)
       if (targets.length === 0) return '本区没有可测试的账号（账号池成员为空或没有登录账号）'
       let modelId = typeof args?.model === 'string' && args.model.trim() !== '' ? args.model.trim() : ''
       if (modelId === '') modelId = resolveProbeTargetModelFor(engine, region)
@@ -582,16 +632,32 @@ export function accountTools(engines, options = {}) {
         throw new Error(`模型 ${modelId} 不在该区目录里`)
       }
       const inputTokens = resolveProbeInputTokens(getSetting('probeInputTokens'))
+      const guard = cascadeGuardFor(region)
+      const stopped = new Set()
       const results = await testAllAccounts(targets, modelId, {
         credentialFor: id => store.credentialForUse(id),
-        probe: async (credential, id) => probeModel({
-          client: engine.client,
-          credential,
-          modelId: id,
-          inputTokens,
-          nowMs: Date.now(),
-          ...(exec?.signal === undefined ? {} : { signal: exec.signal }),
-        }),
+        probe: async (credential, id) => {
+          if (guard) {
+            const accountId = workbuddyAccountId(credential)
+            if (stopped.has(id) || !await guard.canProbe(id, accountId)) {
+              return { modelId: id, outcome: 'skipped', status: 0, message: '国内池冷却或等待对话恢复，已跳过本次测试。' }
+            }
+            const result = await probeModel({
+              client: engine.client, credential, modelId: id, inputTokens, nowMs: Date.now(),
+              ...(exec?.signal === undefined ? {} : { signal: exec.signal }),
+            })
+            if (await limitCascadeOn6004(region, guard, id, accountId, result)) stopped.add(id)
+            return result
+          }
+          return probeModel({
+            client: engine.client,
+            credential,
+            modelId: id,
+            inputTokens,
+            nowMs: Date.now(),
+            ...(exec?.signal === undefined ? {} : { signal: exec.signal }),
+          })
+        },
       })
       try { await writePoolProbes(region, probeUpdatesOf(results.map(row => ({ ...row, accountName: row.accountName || '' })))) } catch { /* 测量写入失败不影响结果 */ }
       return JSON.stringify({ region, model: modelId, inputTokens, results }, null, 2)
@@ -601,12 +667,12 @@ export function accountTools(engines, options = {}) {
   tools.push({
     name: 'workbuddy_growth',
     title: 'WorkBuddy 成长任务',
-    description: '手动对某区全部账号执行成长任务：action=redeem 兑换已解锁的成长奖励（两区）；action=activity 点亮今日活跃（两区，会消耗少量积分）。',
+    description: '手动对某区全部账号执行成长任务：action=redeem 兑换已解锁的成长奖励（两区）；action=activity 点亮今日活跃（两区，会消耗少量积分）；action=travel 推进国内版猫猫旅行（领取已完成奖励并派出空闲猫咪，仅国内版）。',
     inputSchema: {
       type: 'object',
       properties: {
         region: { type: 'string', enum: ['cn', 'global'] },
-        action: { type: 'string', enum: ['redeem', 'activity'] },
+        action: { type: 'string', enum: ['redeem', 'activity', 'travel'] },
       },
       required: ['region', 'action'],
       additionalProperties: false,
@@ -616,7 +682,12 @@ export function accountTools(engines, options = {}) {
       const engine = engines[region]
       if (!engine) throw new Error(`${regionSpec(region).label}引擎未装载`)
       const action = String(args?.action ?? '').trim()
-      if (action !== 'redeem' && action !== 'activity') throw new Error('action 只能是 redeem 或 activity')
+      if (action !== 'redeem' && action !== 'activity' && action !== 'travel') throw new Error('action 只能是 redeem、activity 或 travel')
+      if (action === 'travel') {
+        if (region !== 'cn') throw new Error('国际版没有猫猫旅行功能')
+        const rows = await runTravelBatch(engine, region)
+        return JSON.stringify({ region, action, rows }, null, 2)
+      }
       const cap = action === 'redeem' ? 'growth-redeem' : 'growth-activity'
       const rows = await runGrowthBatch(engine, region, cap)
       return JSON.stringify({ region, action, rows }, null, 2)

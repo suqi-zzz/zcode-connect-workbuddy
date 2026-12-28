@@ -14,6 +14,7 @@ import { STATE_DIR, getSetting, updateSettings, setSelectedAccount } from './set
 import { oauthStart, oauthPoll } from '../engine/oauth.js'
 import { parseTransferFile, previewTransferFile, mergeTransferRecords, transferRecordOf } from '../engine/transfer.js'
 import { knownRegionOf } from '../engine/upstream.js'
+import { accountAliases, AccountAliasInputError } from '../engine/account-alias-store.js'
 import {
   readDeviceSettings, saveDeviceSdkSettings, saveDeviceProfile, setDeviceMode,
 } from '../engine/device-profile.js'
@@ -211,6 +212,47 @@ export function extraAccountTools(engines, options = {}) {
   })
 
   tools.push({
+    name: 'workbuddy_set_account_alias',
+    title: 'WorkBuddy 账号别名',
+    description: '设置或清除某个账号的本机显示别名（1–32 个可见字符；空字符串清除）。别名只保存在本机，不会修改上游账号、凭据或发送给模型。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        region: { type: 'string', enum: ['cn', 'global'] },
+        accountId: { type: 'string', minLength: 1 },
+        alias: { type: 'string', description: '别名；空字符串清除' },
+      },
+      required: ['region', 'accountId', 'alias'],
+      additionalProperties: false,
+    },
+    async execute(args) {
+      const region = regionOf(args)
+      const accountId = String(args?.accountId ?? '').trim()
+      if (accountId === '') throw new Error('accountId 不能为空')
+      const { store } = regionalStore(engines, region)
+      const accounts = await store.accounts().catch(() => [])
+      if (!accounts.some(account => account.id === accountId)) {
+        throw new Error(`账号 ${accountId} 不在${regionSpec(region).label}本机登录列表中`)
+      }
+      try {
+        const stored = await accountAliases().set(region, accountId, typeof args?.alias === 'string' ? args.alias : '')
+        return JSON.stringify({ region, accountId, alias: stored }, null, 2)
+      } catch (error) {
+        if (error instanceof AccountAliasInputError) {
+          const reasons = {
+            invalid: '别名格式无效',
+            'too-long': '别名不能超过 32 个字符',
+            control: '别名不能包含控制字符或不可见字符',
+            bidi: '别名不能包含双向控制字符',
+          }
+          throw new Error(reasons[error.reason] ?? `别名无效（${error.reason}）`)
+        }
+        throw error
+      }
+    },
+  })
+
+  tools.push({
     name: 'workbuddy_remove_account',
     title: 'WorkBuddy 移除账号',
     description: '从插件 vault 移除某个账号（仅插件自有副本；桌面端登录不受影响）。需要 confirm=true。',
@@ -233,6 +275,7 @@ export function extraAccountTools(engines, options = {}) {
       const accounts = await store.accounts().catch(() => [])
       if (!accounts.some(account => account.id === accountId)) throw new Error(`账号 ${accountId} 不在${regionSpec(region).label}本机登录列表中`)
       await store.removeAccount(accountId)
+      try { await accountAliases().remove(region, accountId) } catch { /* 别名清理失败不影响移除账号 */ }
       // 如果移除的是当前保存的选择，清掉显式选择并恢复自动。
       const { selectedAccountFor } = await import('./settings.mjs')
       if (selectedAccountFor(region) === accountId) {

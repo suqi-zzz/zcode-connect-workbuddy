@@ -60,6 +60,11 @@ export const SETTING_META = {
     title: '自动点亮今日活跃',
     description: '每天每账号一次 ACP 会话点亮「今日活跃」（两区，消耗少量积分）。',
   },
+  growthTravelCn: {
+    type: 'boolean', env: 'WORKBUDDY_GROWTH_TRAVEL_CN', default: false,
+    title: '国内版猫猫旅行',
+    description: '自动推进国内版账号的猫猫旅行：领取已完成旅行的奖励并派出空闲猫咪（每 30 分钟检查一次；默认关；仅国内版）。',
+  },
   creditLedgerCn: {
     type: 'boolean', env: 'WORKBUDDY_CREDIT_LEDGER_CN', default: false,
     title: '国内版积分账本',
@@ -79,6 +84,11 @@ export const SETTING_META = {
     type: 'boolean', env: 'WORKBUDDY_ACCOUNT_POOL', default: false,
     title: '多账号自动换号',
     description: '开启后聊天请求在额度耗尽/限流/繁忙等失败时自动切换到下一个可用账号，并按积分安全线选号。',
+  },
+  cascadeGuardCn: {
+    type: 'boolean', env: 'WORKBUDDY_CASCADE_GUARD_CN', default: true,
+    title: '国内版 6004 连锁限流保护',
+    description: '开启多账号自动换号时，国内版确认遇到 6004 后按模型暂停并跨会话记录冷却，不再立刻向其他账号重放请求（默认开）。',
   },
   searchEnabled: {
     type: 'boolean', env: 'WORKBUDDY_SEARCH_ENABLED', default: true,

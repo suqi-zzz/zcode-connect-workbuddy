@@ -18,6 +18,7 @@ import {
 import { createWorkBuddyShim } from '../engine/shim.js'
 import { recordBodyReport } from '../engine/body-report.js'
 import { createCompatProxy } from './compat-proxy.mjs'
+import { createCascadeGuard } from '../engine/cascade-guard.js'
 import { getSetting, selectedAccountFor } from './settings.mjs'
 import {
   createPoolRuntime, applyStoredSelection, preparePoolRotation,
@@ -180,6 +181,9 @@ async function main() {
     : extraPrefixesRaw.split(/[\n,]+/u).map(entry => entry.trim()).filter(Boolean)
   const accountStore = engine.store.stores?.[region] ?? engine.store
   const poolRuntime = createPoolRuntime({ region, logger })
+  // 5.43.3 国内版 6004 连锁限流保护（池开启时生效；跨进程 sidecar 由引擎维护）。
+  const cascade = region === 'cn' ? createCascadeGuard({ warn: message => logger.warn(message) }) : undefined
+  const cascadeEnabled = () => cascade !== undefined && getSetting('accountPool') === true && getSetting('cascadeGuardCn') !== false
   let lastSelection = selectedAccountFor(region)
   // 最近一轮消耗记录：供面板/状态展示「最近请求消耗」。
   const recordLastTurn = (usage) => {
@@ -239,18 +243,46 @@ async function main() {
       model: getSetting('sessionTitleModel'),
     },
     // 账号池：请求前同步选择/池选号；失败时按设置换到下一个可用账号。
-    prepareAccount: async () => {
+    prepareAccount: async (signal, modelId) => {
       const wanted = selectedAccountFor(region)
       if (wanted !== lastSelection) {
         await applyStoredSelection(accountStore, region, logger)
         lastSelection = wanted
       }
       await preparePoolRotation(poolRuntime, { store: accountStore, client: engine.client })
+      if (cascadeEnabled() && modelId) {
+        // 池内候选都处于模型冷却时，直接返回最早恢复时间，由 shim 暂停本次请求。
+        const rows = await accountStore.accounts()
+        const resets = await cascade.accountResets(modelId, rows.map(row => row.id))
+        const now = Date.now()
+        let earliest
+        for (const until of resets.values()) if (until > now && (earliest === undefined || until < earliest)) earliest = until
+        if (earliest !== undefined && resets.size >= rows.length) return earliest
+      }
+      return undefined
     },
     sanitizeBody: sanitizeOutgoingBody,
+    cascadeGuard: () => (cascadeEnabled() ? cascade : undefined),
+    cascadeRetryAt: async (modelId) => {
+      if (!cascadeEnabled()) return undefined
+      try {
+        const rows = await accountStore.accounts()
+        const resets = await cascade.accountResets(modelId, rows.map(row => row.id))
+        const now = Date.now()
+        let earliest = await cascade.check(modelId)
+        for (const until of resets.values()) {
+          if (until > now && (earliest === undefined || until < earliest)) earliest = until
+        }
+        return earliest
+      } catch { return undefined }
+    },
     onRequestModel: (modelId) => { try { recordObservedModel(region, modelId) } catch { /* ignore */ } },
-    failoverAccount: async (triedAccountIds) => {
+    failoverAccount: async (triedAccountIds, modelId) => {
       if (getSetting('accountPool') !== true) return undefined
+      if (cascadeEnabled() && modelId) {
+        const blockedUntil = await cascade.check(modelId).catch(() => undefined)
+        if (blockedUntil !== undefined) return undefined
+      }
       const next = await pickNextAccountCredential(poolRuntime, {
         store: accountStore,
         client: engine.client,

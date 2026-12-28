@@ -36,6 +36,7 @@ import { ensureDeviceSalt } from "./device-salt.js";
 import { createDeviceTokenReader } from "./device-token.js";
 import { isRouterModelId } from "./native-modality.js";
 import { PRIVATE_DATA_HEADER, privateDataValue } from "./private-data.js";
+import { parseRequestUsageTime } from "./request-usage-time.js";
 import { pruneTempDir, TEMP_MEDIA_KEEP } from "./temp-files.js";
 import { parseQueueAnswer } from "./queue.js";
 import { IMAGE_EDITS_PATH, IMAGE_GENERATIONS_PATH, MEDIA_TAGS, WorkBuddyImageError, buildEditBody, buildImageBody, describeImageFailure, parseImageResponse, selectMediaModels, } from "./image-gen.js";
@@ -43,6 +44,86 @@ import { VIDEO_GENERATIONS_PATH, VIDEO_TASKS_PATH, WorkBuddyVideoError, buildVid
 import { offRefused } from "./off-thinking.js";
 import { attachPromos, parseWorkBuddyPromos } from "./promo.js";
 import { batchModelIds, parseBusyLevels } from "./busy.js";
+/**
+ * The upstream's known business refusal for dispatching a cat that has not
+ * been adopted yet: HTTP 403 with body message `no active buddy`.
+ *
+ * It is NOT a credential refusal even though the status is 403 — the generic
+ * `envelopeError` maps every 403 to WorkBuddyCredentialRejectedError, which
+ * would mark the account as rejected for a perfectly normal "you have no
+ * Buddy" answer. The depart method recognizes this exact answer before that
+ * mapping and throws this typed error so the batch can report a benign skip.
+ * Identified by its string `code` (not instanceof) for the same cross-bundle
+ * reason as WorkBuddyCredentialRejectedError.
+ */
+export class WorkBuddyTravelNoBuddyError extends Error {
+    code = 'no-active-buddy';
+    constructor() {
+        super('no active buddy');
+        this.name = 'WorkBuddyTravelNoBuddyError';
+    }
+}
+/** Whether an error is the upstream's "no active buddy" refusal. */
+export function isTravelNoBuddyError(value) {
+    return typeof value === 'object'
+        && value !== null
+        && value.code === 'no-active-buddy';
+}
+function travelNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+/** Seconds in the upstream payload → milliseconds for the rest of the plugin. */
+function travelSecondsToMs(value) {
+    const seconds = travelNumber(value);
+    return seconds === undefined || seconds <= 0 ? undefined : seconds * 1000;
+}
+function parseTravelLocation(value) {
+    if (typeof value !== 'object' || value === null)
+        return undefined;
+    const raw = value;
+    const id = travelNumber(raw['id']);
+    if (id === undefined)
+        return undefined;
+    const optional = (key) => travelNumber(raw[key]);
+    return {
+        id,
+        name: typeof raw['name'] === 'string' ? raw['name'] : '',
+        ...typeof raw['code'] === 'string' && raw['code'] !== '' ? { code: raw['code'] } : {},
+        ...optional('sort') === undefined ? {} : { sort: optional('sort') },
+        ...optional('duration_hours_min') === undefined ? {} : { durationHoursMin: optional('duration_hours_min') },
+        ...optional('duration_hours_max') === undefined ? {} : { durationHoursMax: optional('duration_hours_max') },
+        ...optional('reward_credit_min') === undefined ? {} : { rewardCreditMin: optional('reward_credit_min') },
+        ...optional('reward_credit_max') === undefined ? {} : { rewardCreditMax: optional('reward_credit_max') },
+    };
+}
+function parseTravelStatus(data) {
+    const location = parseTravelLocation(data['location']);
+    const letter = typeof data['letter'] === 'object' && data['letter'] !== null
+        ? data['letter']
+        : undefined;
+    const recordId = travelNumber(data['record_id']);
+    const buddyId = travelNumber(data['buddy_id']);
+    const departAtMs = travelSecondsToMs(data['depart_at']);
+    const arriveAtMs = travelSecondsToMs(data['arrive_at']);
+    const serverNowMs = travelSecondsToMs(data['server_now']);
+    const durationHours = travelNumber(data['duration_hours']);
+    const dailyLimitReached = data['daily_limit_reached'];
+    return {
+        state: typeof data['state'] === 'string' ? data['state'] : '',
+        ...recordId === undefined ? {} : { recordId },
+        ...buddyId === undefined ? {} : { buddyId },
+        ...location === undefined ? {} : { location },
+        ...departAtMs === undefined ? {} : { departAtMs },
+        ...arriveAtMs === undefined ? {} : { arriveAtMs },
+        ...serverNowMs === undefined ? {} : { serverNowMs },
+        ...durationHours === undefined ? {} : { durationHours },
+        ...typeof dailyLimitReached === 'boolean' ? { dailyLimitReached } : {},
+        rewardCredit: travelNumber(data['reward_credit']) ?? 0,
+        ...letter !== undefined && typeof letter['title'] === 'string' && letter['title'] !== ''
+            ? { letterTitle: letter['title'] }
+            : {},
+    };
+}
 /**
  * The write half of each campaign: the endpoint that actually grants the
  * credits.
@@ -189,6 +270,34 @@ const PRODUCT_UA = 'WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0';
  * roster down to 39 models with no roster at all (measured, same token).
  */
 const APP_CHANNEL_UA = 'WorkBuddy/5.8.3';
+/**
+ * The WorkBuddy AI 5.13.x desktop client's `/v3/config` identity (issue #528).
+ *
+ * The global gateway answers a DIFFERENT roster per client channel. The two
+ * legacy UAs this plugin used (`CLI/2.63.2 CodeBuddy/2.63.2` and
+ * `WorkBuddy/5.8.3`) return older rosters that merge into 44 rows — fourteen
+ * of which the installed 5.13.4 desktop app no longer lists. The app itself
+ * sends `WorkBuddy/<app> workbuddy-ai/<app> CLI/<cli>`; that document's
+  * `agents[cli].models` is the real selector (33 rows, 30 after display-name
+  * de-duplication). `X-Domain` still follows the credential's own brand domain,
+  * so a CodeBuddy credential keeps `www.codebuddy.ai` rather than being
+  * relabelled as WorkBuddy.
+ *
+ * `WORKBUDDY_GLOBAL_APP_VERSION` overrides the app version segment when a
+ * user's installed build differs from the fallback; the CLI segment stays
+ * pinned to the version bundled with 5.13.x.
+ */
+export const GLOBAL_DESKTOP_APP_VERSION = '5.13.4';
+export const GLOBAL_DESKTOP_CLI_VERSION = '2.185.0';
+export const WORKBUDDY_GLOBAL_APP_VERSION_ENV = 'WORKBUDDY_GLOBAL_APP_VERSION';
+export const WORKBUDDY_GLOBAL_CATALOG_UA_ENV = 'WORKBUDDY_GLOBAL_CATALOG_UA';
+export function globalDesktopCatalogUA(env = process.env) {
+    const override = (env[WORKBUDDY_GLOBAL_CATALOG_UA_ENV] ?? '').trim();
+    if (override !== '')
+        return override;
+    const version = (env[WORKBUDDY_GLOBAL_APP_VERSION_ENV] ?? '').trim() || GLOBAL_DESKTOP_APP_VERSION;
+    return `WorkBuddy/${version} workbuddy-ai/${version} CLI/${GLOBAL_DESKTOP_CLI_VERSION}`;
+}
 /**
  * The CLI channel's product identity, used to read the SECOND global document.
  *
@@ -364,7 +473,7 @@ const SESSION_DEAD_MARKERS = ['Offline user session not found', '12153'];
  * contain `11140` by coincidence, which is why the fallback anchors on the
  * quoted key and a digit boundary rather than the bare digits.
  */
-function businessCodeOf(body) {
+export function businessCodeOf(body) {
     let parsed;
     try {
         parsed = JSON.parse(body);
@@ -643,6 +752,7 @@ export function isUndecodablePolicyBody(body) {
  * {@link statesBusinessCode}.
  */
 const MODEL_BUSY_CODE = 14003;
+const MODEL_TIER_CODE = 11158;
 /**
  * Business code for "model service info not found" (issue #379): the upstream no
  * longer serves that model id. A local `lastCatalog` snapshot can keep a retired
@@ -830,9 +940,10 @@ export const BODY_OVERSIZE_MARKER = 'prompt is too long (request body exceeded t
  * already recovers from on its own; treating them here would make two
  * authorities compete over the same failure. For the same reason a refusal
  * that has moved to TOKEN wording ("priced over the model's context window")
- * is left to `isContextOverflow` even if a local gateway emitted it — widening
- * this matcher into token territory would claim a failure that is not about
- * BYTES any more.
+ * is left untouched by this byte matcher, even if a local gateway emitted it —
+ * widening this matcher into token territory would claim a failure that is not
+ * about BYTES any more. This says nothing about host rescue: the current pi-ai
+ * `isContextOverflow` returns false for that priced-over wording.
  */
 export function isBodyOversizeRefusal(text) {
     if (text === '')
@@ -868,6 +979,56 @@ export function isBodyOversizeRefusal(text) {
     // from `oversize && localRefusal` so a generic "oversized image" still does
     // not trigger a history fold.
     return lower.includes('silent-direct') && lower.includes('refus');
+}
+/**
+ * A local billion-context refusal priced by CONSERVATIVE TEXT TOKENS, not by
+ * bytes (issue #519). Keyed on the exact gateway error code so we do NOT widen
+ * the byte matcher into generic token-overflow territory. The code means the
+ * local gateway refused before calling WorkBuddy, so the user needs local
+ * actions (trim / compress history, fix the host's declared window, or start a
+ * fresh session), not an account swap or `imageRequestBudgetMiB`. This is a
+ * copy-only branch: current pi-ai `isContextOverflow` returns false for the
+ * priced-over wording, so there is no host-side compaction rescue.
+ */
+export function isLocalContextPricedRefusal(text) {
+    const code = 'bili_gate_oversize_refusal_unattributed';
+    const nestedCode = (value) => {
+        if (typeof value !== 'object' || value === null)
+            return undefined;
+        const doc = value;
+        if (doc['code'] === code)
+            return code;
+        return typeof doc['error'] === 'object' && doc['error'] !== null
+            ? doc['error']['code']
+            : undefined;
+    };
+    try {
+        const parsed = JSON.parse(text);
+        // Valid JSON is authoritative: an unrelated object that merely contains
+        // this code must not be rescued by the embedded-fragment fallback below.
+        return nestedCode(parsed) === code;
+    }
+    catch {
+        // Not strict JSON (e.g. a raw text wrapper around a JSON fragment): fall
+        // through to the quoted code reader below.
+    }
+    // Tolerate spaces around the colon and either quote style, but require the
+    // closing quote so `..._unattributed_bytes` does not match this exact code.
+    return new RegExp(`["']code["']\\s*:\\s*["']${code}["']`, 'u').test(text);
+}
+/**
+ * A byte-limit refusal explicitly attributed to a LOCAL gateway, not merely a
+ * generic upstream body limit. Only this stronger evidence may tell the user
+ * the request never reached WorkBuddy (#510 review).
+ */
+export function isLocalBodyOversizeRefusal(text) {
+    if (!isBodyOversizeRefusal(text))
+        return false;
+    const lower = text.toLowerCase();
+    return /refus(?:ed|al)[^.\n]{0,80}locally/u.test(lower)
+        || /local[^.\n]{0,60}(?:byte|request[- ]body)/u.test(lower)
+        || lower.includes('silent-direct')
+        || lower.includes('local gateway');
 }
 /**
  * Wording that identifies the CHANNEL half of `11128` (the other halves being
@@ -1170,6 +1331,10 @@ export function classifyUpstreamError(status, body) {
     // bench all accounts and report "no available account" for a dead model.
     if (statesBusinessCode(body, MODEL_NOT_FOUND_CODE))
         return 'model_not_found';
+    // #503: the model exists, but this account's plan/user type does not include
+    // it. This is a model entitlement fact, not a credential failure.
+    if (statesBusinessCode(body, MODEL_TIER_CODE))
+        return 'model_tier';
     // BEFORE the plain status branches, for the same reason as `model_busy`: a
     // queue condition is a BUSINESS CODE and the HTTP status it rides on is
     // incidental. Measured on the OpenAI-compatible channel it arrives with 200,
@@ -1493,11 +1658,35 @@ function commonHeaders(credential, identity = {}) {
  * stable mode only `X-Conversation-ID` is pinned to a prefix-derived affinity
  * key for requests sharing that prefix (see {@link deriveStableConversationId}).
  */
+/**
+ * Recent chat requests: SSE response id (= `X-Conversation-Message-ID`, which
+ * the gateway echoes back as the stream's `id`) → `X-Conversation-Request-ID`.
+ *
+ * The official per-request usage records carry the CONVERSATION REQUEST id as
+ * their `requestId`, while the stream only echoes the message id. Keeping this
+ * small map lets the #435 zero-credit lookup find the request's own record by
+ * exact id instead of guessing from model + time. Bounded, in-memory only.
+ */
+const chatRequestIds = new Map();
+const CHAT_REQUEST_IDS_LIMIT = 256;
+function rememberChatRequestIds(messageId, conversationRequestId) {
+    chatRequestIds.set(messageId, conversationRequestId);
+    while (chatRequestIds.size > CHAT_REQUEST_IDS_LIMIT) {
+        const oldest = chatRequestIds.keys().next().value;
+        if (oldest === undefined)
+            break;
+        chatRequestIds.delete(oldest);
+    }
+}
+/** The `X-Conversation-Request-ID` generated for a chat message id, if known. */
+export function conversationRequestIdForMessage(messageId) {
+    return chatRequestIds.get(messageId);
+}
 function conversationHeaders(shape, identity = {}, stableConversationId) {
     // CHAT sends UUIDv7 in the 32-hex form the official client uses (issue #132),
     // plus `X-Request-ID` mirroring the message id: the gateway echoes that value
-    // as the SSE `id` and writes it into the usage page, so a hyphenated v4 id
-    // made one account's rows look like two different clients. Per-request ids stay
+    // as the SSE `id`; the per-request billing table is keyed by the sibling
+    // conversation-request id (mapped below for #435). Per-request ids stay
     // per-request; `X-Conversation-ID` alone can be pinned to `stableConversationId`.
     //
     // IMAGE keeps the hyphenated v4 it was measured with (2026-10-21: HTTP 200 at
@@ -1511,6 +1700,8 @@ function conversationHeaders(shape, identity = {}, stableConversationId) {
     const id = officialIds ? uuidv7 : randomUUID;
     const messageId = id();
     const conversationRequestId = id();
+    if (shape === 'chat')
+        rememberChatRequestIds(messageId, conversationRequestId);
     return {
         // Stable only in the opt-in A/B mode; the default is a fresh id per request.
         'X-Conversation-ID': stableConversationId ?? id(),
@@ -4917,9 +5108,11 @@ export function parseUpstreamModel(value) {
  *
  * Both the CN personal-models document and the global `/v3/config` document
  * carry `models` plus an `agents` roster with the same entry shape, so one
- * selector serves them. Without a usable `cli` roster the whole parsed catalog
- * is exposed rather than nothing: the roster is an upstream detail that may
- * change, and an empty answer would silently disarm the provider.
+ * selector serves them. Legacy reads expose the whole parsed catalog when no
+ * usable `cli` roster exists, because an empty answer would silently disarm
+ * the provider. The global desktop read passes `strictCliRoster`: its selector
+ * is the client's authoritative roster, so a missing or empty one is a failed
+ * read that must degrade explicitly instead of exposing unrelated rows.
  *
  * ROUTERS ARE NOT MODELS. The upstream lists `auto` (CN) and its global
  * equivalents alongside real models, but those entries are ROUTING decisions,
@@ -4941,7 +5134,7 @@ export function parseUpstreamModel(value) {
  * the kept ids this document still lists: a refresh may add or withdraw
  * upstream models, but it never silently withdraws a model the user is on.
  */
-export function selectCliModels(rawModels, agents, keepIds = []) {
+export function selectCliModels(rawModels, agents, keepIds = [], strictCliRoster = false) {
     const byId = new Map();
     for (const model of Array.isArray(rawModels) ? rawModels : []) {
         const parsed = parseUpstreamModel(model);
@@ -4957,6 +5150,9 @@ export function selectCliModels(rawModels, agents, keepIds = []) {
                 break;
             }
         }
+    }
+    if (strictCliRoster && (cliIds === undefined || cliIds.length === 0)) {
+        throw new Error('workbuddy /v3/config returned no agents[cli].models roster');
     }
     const ids = cliIds !== undefined && cliIds.length > 0 ? cliIds : [...byId.keys()];
     const models = ids
@@ -4982,6 +5178,41 @@ export function selectCliModels(rawModels, agents, keepIds = []) {
     if (resolved.length === 0)
         throw new Error('workbuddy model catalog resolved to an empty list');
     return resolved;
+}
+/**
+ * De-duplicate a roster by display name, keeping the cheapest variant.
+ *
+ * The WorkBuddy AI 5.13.4 client does exactly this on `agents[cli].models`:
+ * variants such as `hy4.1-flash-paid` / `hy4.1-flash-free` or
+ * `kimi-k3.2-flash-paid` / `kimi-k3.2-flash` share a display name, and the
+ * client shows one row with the lower `credits` multiplier (issue #528).
+ *
+ * `keepIds` (issue #32: never withdraw a model the user is running) wins over
+ * price inside its name group; the rest of the group still collapses to the
+ * cheapest. Ties keep the first occurrence, so the upstream's ordering is
+ * preserved for equal-price variants.
+ */
+export function dedupeByNameKeepingCheapest(models, keepIds = []) {
+    const kept = new Set(keepIds);
+    const byName = new Map();
+    const order = [];
+    for (const model of models) {
+        const key = model.name;
+        const current = byName.get(key);
+        if (current === undefined) {
+            byName.set(key, model);
+            order.push(key);
+            continue;
+        }
+        const currentKept = kept.has(current.id);
+        const modelKept = kept.has(model.id);
+        const currentPrice = current.creditMultiplier ?? Number.POSITIVE_INFINITY;
+        const modelPrice = model.creditMultiplier ?? Number.POSITIVE_INFINITY;
+        if (modelKept && !currentKept || (modelKept === currentKept && modelPrice < currentPrice)) {
+            byName.set(key, model);
+        }
+    }
+    return order.map(name => byName.get(name));
 }
 /**
  * Merge two rosters by model id, keeping the PRIMARY entry for every id both
@@ -5150,9 +5381,17 @@ export class WorkBuddyUpstreamClient {
     cnBaseOf;
     /** Edge-auth failure observer; the host uses it to demote one file (#404). */
     onGatewayAuth;
+    /**
+     * Global catalog strategy (issue #528). Defaults to `legacy` for standalone
+     * constructions (unit tests that pin the two-channel merge contract); the
+     * mounted plugin passes `desktop` by default so its roster matches the
+     * installed WorkBuddy AI client.
+     */
+    globalCatalogMode;
     constructor(onFallback, identity = {}, options = {}) {
         this.onFallback = onFallback;
         this.onGatewayAuth = options.onGatewayAuth;
+        this.globalCatalogMode = options.globalCatalogMode ?? 'legacy';
         this.cnBaseOf = options.cnBase === undefined ? () => '' : options.cnBase;
         this.baseIdentity = resolveWireIdentity(identity);
         this.deviceProfiles = options.deviceProfiles;
@@ -5304,10 +5543,12 @@ export class WorkBuddyUpstreamClient {
             // demote-and-fallback never ran for the most common failure path (#429).
             this.onGatewayAuth?.(provenanceOf(credential), credential);
         }
+        const retryAfter = kind === 'soft_rate' ? response.headers.get('retry-after') : null;
         return {
             ok: false,
             status: response.status,
             kind,
+            ...retryAfter === null ? {} : { retryAfter },
             message: text,
             detail: parseUpstreamErrorDetail(text),
             provenance: provenanceOf(credential),
@@ -5415,14 +5656,15 @@ export class WorkBuddyUpstreamClient {
     /**
      * Read the model directory for the credential's region.
      *
-     * Both regions read `/v3/config`, the document the WorkBuddy app itself
-     * consumes, and both read it as the APP's product identity
-     * ({@link PRODUCT_UA}) — the header the app sends, not the CLI channel's.
-     * That is load-bearing, not cosmetic: the CLI channel's answer is a strict
-     * subset of the app channel's and publishes neither `modelPromotions` nor
-     * `modelTiers`, so reading `/v3/config` as the CLI channel is what left the
-     * CN card without a single promotion badge while the app showed one on the
-     * same account (see {@link PRODUCT_UA}).
+     * CN reads `/v3/config` as the APP's product identity ({@link PRODUCT_UA}),
+     * not the CLI channel's: the CLI answer is a strict subset and publishes
+     * neither `modelPromotions` nor `modelTiers`, which is what left the CN card
+     * without a promotion badge (see {@link PRODUCT_UA}).
+     *
+     * Global `desktop` mode reads the installed client's document for its strict
+     * roster, then reads the CLI document as a best-effort settled-price overlay.
+     * Global `legacy` mode retains the two-channel CLI+app merge. In either mode,
+     * a refused read degrades to a surviving channel rather than discarding it.
      *
      * CN falls back to the legacy {@link MODELS_CATALOG_PATH} when `/v3` fails,
      * returns a non-zero envelope, or resolves to no usable model, so a gateway
@@ -5442,28 +5684,16 @@ export class WorkBuddyUpstreamClient {
      *
      * THE ANSWER IS A {@link WorkBuddyCatalogRead}, not a bare roster, because a
      * FALLBACK read is a partial answer and the caller has to be able to tell
-     * (issue #288). The international region reads two documents that publish
-     * different rosters, so "the CLI read was refused and the app document
-     * answered" is a downgrade the user must be told about — and a roster that
-     * silently lost the CLI-only rows would otherwise look like the user's own
-     * selection had shrunk.
+     * (issue #288). The global region can read more than one document, so a
+     * surviving channel is a downgrade the user must be told about — and a roster
+     * that silently lost the refused channel's rows would otherwise look like the
+     * user's own selection had shrunk.
      */
     async fetchModels(credential, signal, keepModelIds = []) {
         const timeout = signal ?? AbortSignal.timeout(JSON_TIMEOUT_MS);
         const global = regionOf(credential.domain) === 'global';
         if (global) {
-            /**
-             * Read the global product configuration ONCE per client channel, then
-             * merge. Both reads are the same endpoint and differ ONLY in
-             * `User-Agent`, which is the header that selects the channel; both are
-             * read-only GETs that spend no credits.
-             *
-             * Neither document is a superset of the other (see
-             * {@link mergeModelRosters}), so reading one of them is what left the
-             * CLI's own free `deepseek-v4.1-flash` row invisible while it was
-             * perfectly usable through this plugin's chat path.
-             */
-            const readChannel = async (userAgent) => {
+            const readChannel = async (userAgent, strictCliRoster = false) => {
                 const response = await fetch(`${globalBase(credential.domain)}${GLOBAL_CONFIG_PATH}`, {
                     headers: {
                         'Authorization': `Bearer ${credential.accessToken}`,
@@ -5490,8 +5720,83 @@ export class WorkBuddyUpstreamClient {
                 const data = typeof envelope.data === 'object' && envelope.data !== null
                     ? envelope.data
                     : {};
-                return withPromos(selectCliModels(data['models'], data['agents'], keepModelIds), data);
+                return withPromos(selectCliModels(data['models'], data['agents'], keepModelIds, strictCliRoster), data);
             };
+            if (this.globalCatalogMode === 'desktop') {
+                /**
+                 * Issue #528: the desktop document selects the ROSTER (strict
+                 * `agents[cli].models`) and carries the client's promos, de-duplicated
+                 * by display name (cheapest variant wins). The legacy CLI document is
+                 * still read as a best-effort PRICE overlay so the settled multipliers
+                 * (e.g. `deepseek-v4.1-flash-sg` CLI x0.03 vs app x0.11) do not change
+                 * silently. If the desktop read fails, degrade explicitly to the legacy
+                 * merge with a `degraded` marker (issue #288) instead of disarming the
+                 * provider. `auto` stays excluded by the router filter.
+                 */
+                let desktopRoster;
+                try {
+                    desktopRoster = await readChannel(globalDesktopCatalogUA(), true);
+                }
+                catch (error) {
+                    this.onFallback?.(`global desktop catalog ${GLOBAL_CONFIG_PATH} failed; falling back to legacy CLI+app merge: `
+                        + (error instanceof Error ? error.message : String(error)));
+                    // The legacy path's fail-soft contract still applies after the desktop
+                    // read fails: a SECOND refusal must not discard a roster that already
+                    // answered. Otherwise one desktop 429 followed by an app-channel 429
+                    // would throw away the healthy CLI directory (and its `degraded`
+                    // marker), even though the caller could have kept the saved rows.
+                    let cliRoster;
+                    try {
+                        cliRoster = await readChannel(CATALOG_CLI_UA);
+                    }
+                    catch (cliError) {
+                        this.onFallback?.(`global CLI catalog ${GLOBAL_CONFIG_PATH} failed; using the app document only: `
+                            + (cliError instanceof Error ? cliError.message : String(cliError)));
+                        const appRoster = await readChannel(APP_CHANNEL_UA);
+                        return {
+                            models: appRoster,
+                            degraded: { missing: 'cli', used: 'app', body: upstreamBodyOf(error) },
+                        };
+                    }
+                    try {
+                        const appRoster = await readChannel(APP_CHANNEL_UA);
+                        return {
+                            models: mergeModelRosters(cliRoster, appRoster),
+                            degraded: { missing: 'app', used: 'legacy', body: upstreamBodyOf(error) },
+                        };
+                    }
+                    catch (appError) {
+                        this.onFallback?.(`global app catalog ${GLOBAL_CONFIG_PATH} failed; using the CLI document only: `
+                            + (appError instanceof Error ? appError.message : String(appError)));
+                        return {
+                            models: cliRoster,
+                            degraded: { missing: 'app', used: 'cli', body: upstreamBodyOf(appError) },
+                        };
+                    }
+                }
+                let priced = desktopRoster;
+                try {
+                    const cliPriced = await readChannel(CATALOG_CLI_UA);
+                    const cliPrices = new Map(cliPriced.map(model => [model.id, model.creditMultiplier]));
+                    priced = desktopRoster.map(model => {
+                        const cliPrice = cliPrices.get(model.id);
+                        return cliPrice === undefined ? model : { ...model, creditMultiplier: cliPrice };
+                    });
+                }
+                catch (error) {
+                    this.onFallback?.(`global CLI price overlay failed; using desktop document credits: `
+                        + (error instanceof Error ? error.message : String(error)));
+                }
+                return { models: dedupeByNameKeepingCheapest(priced, keepModelIds) };
+            }
+            /**
+             * Legacy two-channel read, kept as an explicit rollback option.
+             *
+             * Neither document is a superset of the other (see
+             * {@link mergeModelRosters}), so reading one of them is what left the
+             * CLI's own free `deepseek-v4.1-flash` row invisible while it was
+             * perfectly usable through this plugin's chat path.
+             */
             /**
              * Fail-soft in ONE direction only. If the CLI read fails the app document
              * alone is still a usable roster, so fall back to it rather than
@@ -5650,7 +5955,9 @@ export class WorkBuddyUpstreamClient {
          * no image model" for an account whose app offers one. CN keeps
          * {@link PRODUCT_UA} untouched; there it is the correct app channel.
          */
-        const mediaChannelUA = regionOf(credential.domain) === 'global' ? APP_CHANNEL_UA : PRODUCT_UA;
+        const mediaChannelUA = regionOf(credential.domain) === 'global'
+            ? this.globalCatalogMode === 'desktop' ? globalDesktopCatalogUA() : APP_CHANNEL_UA
+            : PRODUCT_UA;
         const readMedia = async (path) => {
             const response = await fetch(`${chatBase(credential, this.cnBaseOf())}${path}`, {
                 headers: {
@@ -6080,15 +6387,21 @@ export class WorkBuddyUpstreamClient {
      * clean `code: 0` envelope is accepted; a business error is returned as-is.
      * Returns `undefined` when NEITHER shape answered successfully.
      */
-    async readGrowthData(credential, barePath) {
+    async readGrowthData(credential, barePath, signal) {
         const base = billingBase(credential, this.cnBaseOf());
         for (const path of [`/v2${barePath}`, barePath]) {
+            if (signal?.aborted)
+                return undefined;
             let response;
             try {
+                const headers = billingHeaders(credential, await this.wireIdentity(credential));
+                if (signal?.aborted)
+                    return undefined;
+                const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS);
                 response = await fetch(`${base}${path}`, {
                     method: 'GET',
-                    headers: billingHeaders(credential, await this.wireIdentity(credential)),
-                    signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
+                    headers,
+                    signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
                 });
             }
             catch {
@@ -6210,6 +6523,132 @@ export class WorkBuddyUpstreamClient {
             credit,
             ...hasEnergy ? { energy: num('energy_granted') || num('energy') } : {},
             ...data['already_claimed'] === true ? { alreadyClaimed: true } : {},
+        };
+    }
+    /**
+     * POST one Buddy travel write, trying `/v2` then the bare form on a 404.
+     *
+     * The read helper can quietly fall back because a failed read is harmless.
+     * A write needs a hard failure when neither shape answers, so this returns
+     * the data object or throws. The 403 `no active buddy` refusal is recognized
+     * BEFORE `envelopeError` (which maps every 403 to a credential rejection) and
+     * surfaced as {@link WorkBuddyTravelNoBuddyError}, because "this account has
+     * not adopted a cat" is not a bad token. Only a 404 falls through to the
+     * second spelling — a business refusal is the gateway's real answer and must
+     * not be sent twice.
+     */
+    async writeTravelData(credential, barePath, body, signal) {
+        signal?.throwIfAborted();
+        const base = billingBase(credential, this.cnBaseOf());
+        const headers = billingHeaders(credential, await this.wireIdentity(credential));
+        let lastResponse;
+        for (const path of [`/v2${barePath}`, barePath]) {
+            // Identity lookup and the first response can both outlive the plugin.
+            signal?.throwIfAborted();
+            const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS);
+            const response = await fetch(`${base}${path}`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+                signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
+            });
+            if (response.status === 404) {
+                // Do NOT parse the 404 body before falling back: an edge/proxy often
+                // answers a missing route with an HTML page, and readEnvelopeFor would
+                // throw "non-JSON" and hide the working bare spelling. Drain the body
+                // so the socket can be reused, then try the other path.
+                try {
+                    await response.body?.cancel();
+                }
+                catch { /* already consumed or no body */ }
+                lastResponse = response;
+                continue;
+            }
+            const envelope = await this.readEnvelopeFor(response, credential);
+            if (!response.ok || envelope.code !== 0) {
+                if (response.status === 403 && envelope.msg.trim().toLowerCase() === 'no active buddy') {
+                    throw new WorkBuddyTravelNoBuddyError();
+                }
+                throw envelopeError(response.status, envelope, provenanceOf(credential));
+            }
+            return typeof envelope.data === 'object' && envelope.data !== null
+                ? envelope.data
+                : {};
+        }
+        if (lastResponse !== undefined) {
+            let lastEnvelope;
+            try {
+                lastEnvelope = await this.readEnvelopeFor(lastResponse, credential);
+            }
+            catch { /* non-JSON 404 page */ }
+            if (lastEnvelope !== undefined) {
+                throw envelopeError(lastResponse.status, lastEnvelope, provenanceOf(credential));
+            }
+        }
+        throw new Error('workbuddy upstream travel write failed: neither spelling answered (http 404)');
+    }
+    /** Current Buddy trip, or undefined when neither growth spelling answered. */
+    async fetchTravelStatus(credential, signal) {
+        const data = await this.readGrowthData(credential, '/activity/growth/buddy/travel/status', signal);
+        return data === undefined ? undefined : parseTravelStatus(data);
+    }
+    /**
+     * Destinations the travel config offers, in upstream order (the batch runner
+     * picks for itself). Undefined means unreadable; an empty list is a valid
+     * answer that the runner reports as "no destination".
+     */
+    async fetchTravelConfig(credential, signal) {
+        const data = await this.readGrowthData(credential, '/activity/growth/buddy/travel/config', signal);
+        if (data === undefined)
+            return undefined;
+        const raw = data['locations'];
+        if (!Array.isArray(raw))
+            return [];
+        const locations = [];
+        for (const item of raw) {
+            const location = parseTravelLocation(item);
+            if (location !== undefined)
+                locations.push(location);
+        }
+        return locations;
+    }
+    /**
+     * Dispatch the Buddy to one destination. The caller must only call this when
+     * it has read an `idle` status with explicit `daily_limit_reached: false`.
+     * Throws {@link WorkBuddyTravelNoBuddyError} for the known
+     * `no active buddy` refusal so the batch can treat it as a benign skip.
+     */
+    async departTravel(credential, locationId, signal) {
+        const data = await this.writeTravelData(credential, '/activity/growth/buddy/travel/depart', { location_id: locationId }, signal);
+        return parseTravelStatus(data);
+    }
+    /**
+     * Claim the reward of a finished trip. Sends `record_id` when the status
+     * carried one (the community reference does), and an empty body otherwise so
+     * an older gateway that ignores the field still accepts the call.
+     */
+    async claimTravel(credential, recordId, signal) {
+        const body = recordId !== undefined && Number.isFinite(recordId) && recordId > 0 ? { record_id: recordId } : {};
+        const data = await this.writeTravelData(credential, '/activity/growth/buddy/travel/claim', body, signal);
+        // ISSUE #463 review: an empty data object is NOT a confirmed claim. Only an
+        // explicit reward number (0 is a real value) or the idempotent replay flag
+        // confirms the reward was claimed; anything else must stop the state
+        // machine rather than dispatching the next trip.
+        const reward = travelNumber(data['reward_credit']) ?? travelNumber(data['credit']);
+        const alreadyClaimed = data['already_claimed'] === true;
+        if (reward === undefined && !alreadyClaimed)
+            return undefined;
+        const energy = travelNumber(data['energy_granted']) ?? travelNumber(data['energy']);
+        const letter = typeof data['letter'] === 'object' && data['letter'] !== null
+            ? data['letter']
+            : undefined;
+        return {
+            rewardCredit: reward ?? 0,
+            ...energy === undefined ? {} : { energy },
+            ...alreadyClaimed ? { alreadyClaimed: true } : {},
+            ...letter !== undefined && typeof letter['title'] === 'string' && letter['title'] !== ''
+                ? { letterTitle: letter['title'] }
+                : {},
         };
     }
     /**
@@ -6484,5 +6923,59 @@ export class WorkBuddyUpstreamClient {
                 : {},
             ...resetting.earliestMs === undefined ? {} : { nearestResetMs: resetting.earliestMs },
         };
+    }
+    /**
+     * Read one account's per-request usage records (issue #435 follow-up).
+     *
+     * The official web "usage records" page reads this table through
+     * `/billing/meter/get-user-request-usage`; each row carries the real
+     * `credit` the request settled at. Used ONLY as a fallback when a stream
+     * explicitly reported `usage.credit = 0`, because some international models
+     * say 0 in the stream while the account is still billed.
+     *
+     * `range.startTime` / `range.endTime` are `YYYY-MM-DD HH:mm:ss` strings in
+     * `Asia/Shanghai` (the API spells the timezone as a string; this is what the
+     * official page sends). Read-only. The optional signal is the caller's total
+     * lookup budget, not a fresh per-request timeout.
+     */
+    async fetchRequestUsage(credential, range, signal) {
+        const headers = await billingHeaders(credential, await this.wireIdentity(credential));
+        headers['Language'] = 'zh-CN';
+        const response = await fetch(`${billingBase(credential, this.cnBaseOf())}/billing/meter/get-user-request-usage`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                startTime: range.startTime,
+                endTime: range.endTime,
+                timezone: 'Asia/Shanghai',
+                pageNum: range.pageNum ?? 1,
+                pageSize: range.pageSize ?? 50,
+            }),
+            signal: signal ?? AbortSignal.timeout(JSON_TIMEOUT_MS),
+        });
+        const envelope = await this.readEnvelopeFor(response, credential);
+        if (!response.ok || envelope.code !== 0)
+            throw envelopeError(response.status, envelope, provenanceOf(credential));
+        const data = typeof envelope.data === 'object' && envelope.data !== null
+            ? envelope.data
+            : {};
+        const rows = Array.isArray(data['data']) ? data['data'] : [];
+        const records = [];
+        for (const raw of rows) {
+            if (typeof raw !== 'object' || raw === null)
+                continue;
+            const row = raw;
+            const requestId = typeof row['requestId'] === 'string' ? row['requestId'] : '';
+            const model = typeof row['model'] === 'string' ? row['model'] : '';
+            const credit = typeof row['credit'] === 'number' && Number.isFinite(row['credit']) && row['credit'] >= 0
+                ? row['credit']
+                : undefined;
+            const timeRaw = typeof row['requestTime'] === 'string' ? row['requestTime'] : '';
+            const atMs = timeRaw === '' ? Number.NaN : parseRequestUsageTime(timeRaw);
+            if (requestId === '' || model === '' || credit === undefined || Number.isNaN(atMs))
+                continue;
+            records.push({ requestId, model, credit, atMs });
+        }
+        return records;
     }
 }

@@ -47,10 +47,10 @@ import { existsSyncNoAsar } from "./native-fs.js";
  * 根目录的 `WorkBuddy.exe` 在 5.12.x 只是个 .NET 引导器，注册表仍指向它；直接
  * 采用会「存在但解不出密钥」，静默变成「没登录」。非 Windows、非 stub 都原样返回。
  */
-function correctVersionedExecutable(platform, executable) {
+export function correctVersionedExecutable(platform, executable, probe) {
     if (platform !== 'win32')
         return executable;
-    return resolveVersionedWindowsExecutable(executable, {
+    return resolveVersionedWindowsExecutable(executable, probe ?? {
         exists: path => {
             try {
                 return existsSyncNoAsar(path);

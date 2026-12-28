@@ -1,12 +1,26 @@
-/** Carry settled credits from each loopback request back to its owning model stream. */
+/** Carry settled credits and local cooldowns back to the owning model stream. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 export const WORKBUDDY_CREDIT_HEADER = 'x-dsh-workbuddy-credit-request';
 const current = new AsyncLocalStorage();
 const pending = new Map();
+/** No session identifier crosses HTTP: only a live, local correlation can resolve it. */
+export function accountSessionId(id) {
+    return typeof id === 'string' ? pending.get(id)?.sessionId : undefined;
+}
 /** Only the authenticated local shim receives this process-local correlation ID. */
 export function workBuddyCreditRequestId() {
     return current.getStore()?.id;
+}
+/**
+ * Attach a late settlement promise to the live capture (#435): used when the
+ * upstream stream reported `credit = 0` and the real charge is looked up in
+ * the billing records. The usage wrapper awaits it before publishing usage.
+ */
+export function attachWorkBuddyCreditSettlement(id, settle) {
+    const capture = typeof id === 'string' ? pending.get(id) : undefined;
+    if (capture !== undefined && capture.settle === undefined)
+        capture.settle = settle;
 }
 /** Accept a charge only while the request that owns the correlation ID is live. */
 export function recordWorkBuddyCredit(id, credit) {
@@ -17,13 +31,32 @@ export function recordWorkBuddyCredit(id, credit) {
     if (Number.isFinite(total))
         capture.credits = total;
 }
+/** pi-ai 1.1/1.3 do not expose the HTTP response to the host adapter. Keep the
+ * exact local Retry-After on this request, never inferred from localized text. */
+export function recordWorkBuddyCooldown(id, delayMs) {
+    const capture = typeof id === 'string' ? pending.get(id) : undefined;
+    if (capture)
+        capture.cooldownMs = delayMs;
+}
+function withCooldown(chunk, delayMs) {
+    if (delayMs === undefined || chunk.type !== 'finish' || chunk.reason.kind !== 'error')
+        return chunk;
+    const { failure } = chunk.reason;
+    if (failure.code !== 'RATE_LIMIT' || !failure.message.includes('[wb-cn-cooldown]'))
+        return chunk;
+    return { ...chunk, reason: { ...chunk.reason, failure: {
+                ...failure,
+                status: failure.status ?? 429,
+                providerRetryAfterMs: failure.providerRetryAfterMs ?? delayMs,
+            } } };
+}
 /**
  * Include WorkBuddy accounting in the normal message usage. A null amount
  * records a WorkBuddy call with no reported charge. Hold usage until finish or
  * EOF so the shim has consumed the settlement frame.
  */
-export async function* captureWorkBuddyCredits(stream) {
-    const capture = { id: randomUUID() };
+export async function* captureWorkBuddyCredits(stream, accountUsage = true, sessionId) {
+    const capture = { id: randomUUID(), ...sessionId ? { sessionId } : {} };
     const iterator = current.run(capture, () => stream()[Symbol.asyncIterator]());
     pending.set(capture.id, capture);
     let done = false;
@@ -34,6 +67,13 @@ export async function* captureWorkBuddyCredits(stream) {
             done = result.done === true;
             if (done || result.value.type === 'finish') {
                 if (usage !== undefined) {
+                    // #435: when the upstream explicitly reported 0, wait for the billing
+                    // lookup attached by the shim before publishing the usage figure.
+                    if (capture.credits === 0 && capture.settle !== undefined) {
+                        const settled = await capture.settle.catch(() => undefined);
+                        if (settled !== undefined && settled > 0)
+                            capture.credits = settled;
+                    }
                     const accountedUsage = { ...usage.usage, workbuddyCredits: capture.credits ?? null };
                     yield { ...usage, usage: accountedUsage };
                     usage = undefined;
@@ -41,10 +81,10 @@ export async function* captureWorkBuddyCredits(stream) {
                 if (done)
                     break;
             }
-            if (result.value.type === 'usage')
+            if (accountUsage && result.value.type === 'usage')
                 usage = result.value;
             else
-                yield result.value;
+                yield withCooldown(result.value, capture.cooldownMs);
         }
     }
     finally {
