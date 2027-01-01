@@ -50,7 +50,7 @@ const SIGNATURE_ENV_KEYS = [
   'WORKBUDDY_DEVICE_MODE', 'WORKBUDDY_DEVICE_SDK_ENABLED',
 ]
 /** 改插件版本时递增，确保升级后首次启动会重启旧版守护进程。 */
-const DAEMON_PROTOCOL_REVISION = 'workbuddy-zcode/1.7.8'
+const DAEMON_PROTOCOL_REVISION = 'workbuddy-zcode/1.7.9'
 export function computeEnvSignature() {
   const payload = [DAEMON_PROTOCOL_REVISION, ...SIGNATURE_ENV_KEYS.map(key => [key, process.env[key] ?? ''])]
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 24)
@@ -551,6 +551,14 @@ export async function createEngine(options = {}) {
     identity,
     {
       cnBase,
+      // 5.43.6/5.43.12：国际版目录对齐 WorkBuddy AI 桌面客户端 roster（默认 desktop）。
+      globalCatalogMode: 'desktop',
+      // 5.43.12：临期窗口可由每区 expiringSoonDays 覆盖（默认 3 天；0 关闭临期优先）。
+      expiringSoonWindowMsOf: credential => {
+        const r = regionOf(String(credential?.domain ?? '')) === 'global' ? 'global' : 'cn'
+        const days = Number(getSetting(r === 'global' ? 'expiringSoonDaysGlobal' : 'expiringSoonDaysCn'))
+        return Number.isFinite(days) && days >= 0 ? days * 86_400_000 : 3 * 86_400_000
+      },
       // edge-auth 401 只降级被拒的那份凭据文件，让同账号的 vault 凭据接管（#404）。
       onGatewayAuth: (provenance) => {
         try { storeRef?.demoteEdgeRejectedFile(provenance?.filePath, provenance?.domain) } catch { /* ignore */ }

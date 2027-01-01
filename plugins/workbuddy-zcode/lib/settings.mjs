@@ -85,6 +85,16 @@ export const SETTING_META = {
     title: '多账号自动换号',
     description: '开启后聊天请求在额度耗尽/限流/繁忙等失败时自动切换到下一个可用账号，并按积分安全线选号。',
   },
+  expiringSoonDaysCn: {
+    type: 'number', env: 'WORKBUDDY_EXPIRING_SOON_DAYS_CN', default: 3, min: 0, max: 365,
+    title: '国内版临期窗口（天）',
+    description: '一次性积分包临期与个人月度重置风险共用此窗口（0–365 天；0 = 关闭临期优先；默认 3 天）。',
+  },
+  expiringSoonDaysGlobal: {
+    type: 'number', env: 'WORKBUDDY_EXPIRING_SOON_DAYS_GLOBAL', default: 3, min: 0, max: 365,
+    title: '国际版临期窗口（天）',
+    description: '一次性积分包临期与个人月度重置风险共用此窗口（0–365 天；0 = 关闭临期优先；默认 3 天）。',
+  },
   cascadeGuardCn: {
     type: 'boolean', env: 'WORKBUDDY_CASCADE_GUARD_CN', default: true,
     title: '国内版 6004 连锁限流保护',
@@ -354,8 +364,10 @@ function coerceValue(meta, raw) {
     const n = parseNumberValue(raw, undefined)
     if (n === undefined) return undefined
     if (meta.choices && !meta.choices.includes(n)) return undefined
-    if (meta.min !== undefined && n < meta.min) return meta.min
-    return n
+    let value = n
+    if (meta.min !== undefined && value < meta.min) value = meta.min
+    if (meta.max !== undefined && value > meta.max) value = meta.max
+    return value
   }
   if (meta.type === 'string') {
     const s = typeof raw === 'string' ? raw.trim() : String(raw ?? '').trim()
@@ -421,7 +433,10 @@ export function getSetting(key) {
   if (meta.type === 'number') {
     const n = parseNumberValue(envRaw, meta.default)
     if (meta.choices && !meta.choices.includes(n)) return meta.default
-    return meta.min !== undefined && n < meta.min ? meta.min : n
+    let value = n
+    if (meta.min !== undefined && value < meta.min) value = meta.min
+    if (meta.max !== undefined && value > meta.max) value = meta.max
+    return value
   }
   if (meta.type === 'json') return meta.default
   const s = parseStringValue(envRaw, meta.default)
@@ -514,6 +529,8 @@ export function describeSettings() {
       description: meta.description,
       ...(meta.choices === undefined ? {} : { choices: meta.choices }),
       ...(meta.choiceLabels === undefined ? {} : { choiceLabels: meta.choiceLabels }),
+      ...(meta.min === undefined ? {} : { min: meta.min }),
+      ...(meta.max === undefined ? {} : { max: meta.max }),
       ...(meta.restartOnly === true ? { restartOnly: true } : {}),
     }])),
   }

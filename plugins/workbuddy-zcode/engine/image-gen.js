@@ -114,6 +114,10 @@ export function imageModelChoices(models, tag) {
         return group;
     if (tag !== IMAGE_TAG_TEXT_TO_IMAGE)
         return group;
+    // 国内区接入 `/miora/v1` 后目录会动态下发真正的无水印模型（hy-image-3.5 等）；
+    // 旧接口的 v3.0 路由已经 14401，不能再往新目录里补一个点了必然失败的选项。
+    if (group.some(model => model.image?.api === 'miora'))
+        return group;
     if (group.some(model => model.id === IMAGE_MODEL_NO_WATERMARK))
         return group;
     return [...group, IMAGE_MODEL_NO_WATERMARK_ENTRY];
@@ -270,7 +274,7 @@ export function pickMediaModel(models, requested, tag = IMAGE_TAG_TEXT_TO_IMAGE)
         }
         return found;
     }
-    const first = group[0];
+    const first = group.find(model => model.image?.isDefault) ?? group[0];
     if (first === undefined) {
         throw new WorkBuddyImageError(`workbuddy image: 该区账号的产品配置里没有任何带 ${tag} 标签的模型（${tagLabel(tag)}）。`
             + '国内区文生图应是 hunyuan-image-alpha、改图是 hunyuan-image-alpha-edit；'

@@ -233,8 +233,10 @@ function settingField(key, meta, value) {
       + `<select class="ctl" data-setting="${esc(key)}">${opts}</select></label>`
   }
   if (m.type === 'number') {
+    const minAttr = m.min === undefined ? '' : ` min="${esc(m.min)}"`
+    const maxAttr = m.max === undefined ? '' : ` max="${esc(m.max)}"`
     return `<label class="setrow" data-setting-key="${esc(key)}" data-search="${search}">${text}`
-      + `<input class="ctl" type="number" data-setting="${esc(key)}" value="${esc(value ?? 0)}" min="0"></label>`
+      + `<input class="ctl" type="number" data-setting="${esc(key)}" value="${esc(value ?? 0)}"${minAttr || ' min="0"'}${maxAttr}></label>`
   }
   return `<label class="setrow" data-setting-key="${esc(key)}" data-search="${search}">${text}`
     + `<input class="ctl" type="text" data-setting="${esc(key)}" value="${esc(value ?? '')}"></label>`
@@ -254,7 +256,7 @@ export function renderPanelHtml(state) {
   const settings = state?.settings ?? { values: {}, meta: {}, sources: {}, selectedAccount: {} }
   const anyLoggedIn = order.some(r => regions[r]?.loggedIn === true)
   const anyExpired = order.some(r => regions[r]?.credentialExpired === true)
-  const version = state?.version ?? '1.7.8'
+  const version = state?.version ?? '1.7.9'
 
   const clientScript = String.raw`
 (() => {
@@ -301,7 +303,7 @@ export function renderPanelHtml(state) {
   async function connect() {
     try {
       await call('ui/initialize', {
-        appInfo: { name: 'workbuddy-status', version: '1.7.8' },
+        appInfo: { name: 'workbuddy-status', version: '1.7.9' },
         appCapabilities: {},
         protocolVersion: '2025-06-18',
       }, 3000);
@@ -819,7 +821,8 @@ export function renderPanelHtml(state) {
     if (m.type === 'number') {
       const input = el('input', 'ctl');
       input.type = 'number';
-      input.min = '0';
+      input.min = m.min === undefined ? '0' : String(m.min);
+      if (m.max !== undefined) input.max = String(m.max);
       input.value = value === undefined ? '0' : String(value);
       input.dataset.setting = key;
       row.appendChild(input);
@@ -1066,7 +1069,9 @@ export function renderPanelHtml(state) {
     const info = (STATE.regions && STATE.regions[region]) || {};
     const accounts = Array.isArray(info.accounts) ? info.accounts : [];
     const account = accounts.find(item => item.id === data.accountId);
-    const accountName = account && account.name ? account.name : (data.accountId ? shortId(data.accountId) : '');
+    const isAll = data.scope === 'all';
+    const accountName = isAll ? '全部账号' + (typeof data.accountCount === 'number' ? '（' + data.accountCount + ' 个）' : '')
+      : (account && account.name ? account.name : (data.accountId ? shortId(data.accountId) : ''));
     if (rows.length === 0) {
       return {
         tone: 'info',

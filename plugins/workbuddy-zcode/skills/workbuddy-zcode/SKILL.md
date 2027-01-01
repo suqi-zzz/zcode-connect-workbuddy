@@ -35,7 +35,7 @@ description: 用本机 WorkBuddy 登录态（国内版与国际版两个供应�
 | 账号 | `workbuddy_growth` | 手动成长任务：`redeem` 兑换 / `activity` 点亮今日活跃 / `travel` 国内版猫猫旅行 | activity 少量 |
 | 账号 | `workbuddy_ledger` | 本地积分账本统计（需开启 `creditLedgerCn`/`creditLedgerGlobal`，最多 60 天） | 否 |
 | 账号 | `workbuddy_set_account_alias` | 设置/清除账号的本机显示别名（仅本地保存） | 否 |
-| 设置 | `workbuddy_settings` | 读取/修改设置（67 项：媒体授权、自动刷新、自动签到、成长任务、积分安全线、账号池、搜索/会话/CLI/设备选项等） | 否 |
+| 设置 | `workbuddy_settings` | 读取/修改设置（69 项：媒体授权、自动刷新、自动签到、成长任务、积分安全线、账号池、搜索/会话/CLI/设备选项等） | 否 |
 | 账号 | `workbuddy_oauth_start` / `workbuddy_oauth_poll` | 浏览器 OAuth 登录某区（返回链接，轮询保存为可续期插件账号） | 否 |
 | 账号 | `workbuddy_export_accounts` / `workbuddy_import_accounts` | 导出凭据到本地文件 / 预览或导入 transfer 文件（导入为只读） | 否 |
 | 账号 | `workbuddy_remove_account` / `workbuddy_logout` | 移除账号 / 清除插件凭据副本（需 `confirm=true`，不动桌面端登录） | 否 |

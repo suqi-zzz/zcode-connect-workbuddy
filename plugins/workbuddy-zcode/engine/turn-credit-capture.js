@@ -8,6 +8,10 @@ const pending = new Map();
 export function accountSessionId(id) {
     return typeof id === 'string' ? pending.get(id)?.sessionId : undefined;
 }
+/** The exact session captured by the adapter for this live request (#570). */
+export function accountSession(id) {
+    return typeof id === 'string' ? pending.get(id)?.session : undefined;
+}
 /** Only the authenticated local shim receives this process-local correlation ID. */
 export function workBuddyCreditRequestId() {
     return current.getStore()?.id;
@@ -55,8 +59,8 @@ function withCooldown(chunk, delayMs) {
  * records a WorkBuddy call with no reported charge. Hold usage until finish or
  * EOF so the shim has consumed the settlement frame.
  */
-export async function* captureWorkBuddyCredits(stream, accountUsage = true, sessionId) {
-    const capture = { id: randomUUID(), ...sessionId ? { sessionId } : {} };
+export async function* captureWorkBuddyCredits(stream, accountUsage = true, sessionId, session) {
+    const capture = { id: randomUUID(), ...sessionId ? { sessionId } : {}, ...session ? { session } : {} };
     const iterator = current.run(capture, () => stream()[Symbol.asyncIterator]());
     pending.set(capture.id, capture);
     let done = false;

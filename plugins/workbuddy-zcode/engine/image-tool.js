@@ -18,11 +18,12 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { workbuddyAccountId } from './auth.js';
-import { pruneTempDir, TEMP_MEDIA_KEEP } from './temp-files.js';
-import { regionOf } from './upstream.js';
-import { WORKBUDDY_IMAGE_SKILL_GUIDE } from './image-guide.js';
-import { IMAGE_SIZE_LIMITS_WIDE, IMAGE_TAG_IMAGE_TO_IMAGE, IMAGE_TAG_TEXT_TO_IMAGE, MAX_INPUT_IMAGE_BYTES, WorkBuddyImageError, imageDataUrl, imageMimeForPath, imageModelChoices, imageSizeLimitsOf, isBareBase64Image, isWatermarkFreeImageModel, parseImageDataUrl, pickMediaModel, sniffImageMime, } from './image-gen.js';
+import { workbuddyAccountId } from "./auth.js";
+import { pruneTempDir, TEMP_MEDIA_KEEP } from "./temp-files.js";
+import { regionOf } from "./upstream.js";
+import { WORKBUDDY_IMAGE_SKILL_GUIDE } from "./image-guide.js";
+import { planMioraImageSize } from "./image-miora.js";
+import { IMAGE_SIZE_LIMITS_WIDE, IMAGE_TAG_IMAGE_TO_IMAGE, IMAGE_TAG_TEXT_TO_IMAGE, MAX_INPUT_IMAGE_BYTES, WorkBuddyImageError, imageDataUrl, imageMimeForPath, imageModelChoices, imageSizeLimitsOf, isBareBase64Image, isWatermarkFreeImageModel, parseImageDataUrl, pickMediaModel, sniffImageMime, } from "./image-gen.js";
 /** 工具名。宿主禁止 `run_code`，这个名字与其它 connect 插件的命名习惯一致。 */
 export const WORKBUDDY_IMAGE_TOOL_NAME = 'workbuddy_draw_image';
 /**
@@ -162,7 +163,16 @@ const MAX_IMAGE_EDGE = IMAGE_SIZE_LIMITS_WIDE.maxEdge;
 /** 实测被上游拒绝的尺寸，报错时直接点出来，省得模型反复试。 */
 const KNOWN_BAD_SIZES = new Set(['2560x2560', '3072x3072', '4096x4096']);
 /** 本工具真正认的参数——与 `parameters.properties` 一一对应。 */
-const ALLOWED_ARGS = new Set(['prompt', 'size', 'image', 'model']);
+const ALLOWED_ARGS = new Set(['prompt', 'size', 'image', 'model', 'watermark']);
+/** 可选布尔参数（watermark）：只收真正的 boolean，类型写错就本地报错。 */
+function strictBoolean(value, name) {
+    if (value === undefined || value === null)
+        return undefined;
+    if (typeof value !== 'boolean') {
+        throw inputImageError(`workbuddy image: 参数 ${name} 必须是 true 或 false（或不填），实际是 ${typeof value}。`);
+    }
+    return value;
+}
 /**
  * 拒掉 schema 里没有的参数。
  *
@@ -176,7 +186,7 @@ function rejectUnknownArgs(record) {
     if (unknown.length === 0)
         return;
     throw inputImageError(`workbuddy image: 本工具没有 ${unknown.map(key => `「${key}」`).join('、')} 参数，`
-        + '只有 prompt、size、image、model 四个。'
+        + '只有 prompt、size、image、model、watermark 五个。'
         + '比例 / 横竖用 size 的「宽x高」（size 必填）；要几张图就调用几次（一次一张）。');
 }
 /**
@@ -407,6 +417,44 @@ async function writeTempImage(b64, model) {
  */
 function inputImageError(message) {
     return new WorkBuddyImageError(message, 'INVALID_ARGS');
+}
+/**
+ * 把 `watermark` 参数换算成 miora 的 `footnote` 值（issue #579）。
+ *
+ * miora 模型把水印能力写在 capabilities 里：`supportsWatermark:false` 本来
+ * 就不带水印；提供 `watermarkFootnoteValues.disable` 的模型才有关闭开关。
+ * 旧模型没有这个参数，只能通过换模型得到无水印产物，因此传了矛盾的值就在
+ * 本地报 INVALID_ARGS，不发一次注定白花的请求。
+ */
+function resolveWatermarkFootnote(model, watermark) {
+    if (watermark === undefined)
+        return undefined;
+    const info = model.image;
+    if (info?.api === 'miora') {
+        const values = info.watermarkFootnoteValues ?? {};
+        if (watermark === false) {
+            if (info.supportsWatermark === false)
+                return undefined;
+            const disable = values['disable'];
+            if (disable !== undefined && disable !== '')
+                return disable;
+            throw inputImageError(`workbuddy image: 模型 ${model.id} 没有提供关闭水印的参数；请换一个本身无水印的模型。`);
+        }
+        if (info.supportsWatermark === false) {
+            throw inputImageError(`workbuddy image: 模型 ${model.id} 本身不产生水印，无法打开水印。`);
+        }
+        const enable = values['enable'];
+        return enable !== undefined && enable !== '' ? enable : undefined;
+    }
+    if (watermark === false) {
+        if (isWatermarkFreeImageModel(model.id))
+            return undefined;
+        throw inputImageError('workbuddy image: 旧生图接口没有关水印的参数；请换用本身无水印的模型。');
+    }
+    if (isWatermarkFreeImageModel(model.id)) {
+        throw inputImageError(`workbuddy image: 模型 ${model.id} 本身不带水印，无法打开水印。`);
+    }
+    return undefined;
 }
 const INLINE_BASE64_LABEL = '（内联 base64）';
 const INLINE_DATA_URL_LABEL = '（内联 data URL）';
@@ -755,21 +803,21 @@ export function createImageTool(deps, options = {}) {
             + '改图时用相对的说法——「保持第一张图的主体、构图、光线不变，只把 X 改成 Y」——不要描述你没看到的具体细节；'
             + '这次 size 换了比例时别写「构图不变」也别写「只换画布」：工具实际会裁切或留白，画面内容会变，'
             + '只写「保持主体和光线不变」。用户只说改尺寸或方向、没说改内容时，prompt 就写「保持主体和光线不变，按新的画布重新构图」，不要另编画面内容。\n'
-            + '(b) 花多少：按张计费，国内版约 5.71 积分/张，国际版约 0.03 积分/张，相差约 190 倍；文生图和改图同价。'
-            + '报价按这个口径：还没拿到 credit 就两个区各报一个数（如「每张：国内版约 5.71、国际版约 0.03 积分」），'
-            + '说清「2 张就是国内约 11.4 / 国际约 0.06」，并说明走哪个区这一次定不了、以返回的 credit 为准。'
+            + '(b) 花多少：按张计费，国际版约 0.03 积分/张，国内旧目录 alpha 约 5.71 积分/张；国内 miora 新目录按模型计价、以返回的 credit 为准；文生图和改图同价。'
+            + '报价按这个口径：还没拿到 credit 时，国际版约 0.03、国内旧目录约 5.71 可作参考，并说明国内新目录的模型单价以返回的 credit 为准；'
+            + '说清「2 张就是单价乘 2」，并说明走哪个区、哪个模型这一次定不了、以返回的 credit 为准。'
             + '本次调用返回过 credit 的（同一张图、同一次请求）就直接按那个数报；没拿到过 credit 就报两档，'
             + '别拿上一次的 credit 报这一次——换区、换模型都会变价。'
             + '实扣和你报的「约」对不上（差一个量级通常说明这次走了另一个区）就照实说实际扣了多少，别替它圆。'
             + '积分不等于人民币、也没有汇率，问折合多少照实说给不出。'
             + '单张也要先把这两档价说一句，然后在同一轮里接着调——先说后调，不等回应；这是告知，不是请示（改图会改版式、要出多张这些仍在七条里，得等同意）。'
-            + '但用户这一句只是在问价（「多少钱」「先别画」）就只报、不调。用户要锁定金额只有一条路：按 (c) 只保留一个区的登录态，让下一次只可能走那个区。'
-            + '国内区还有第二条路：调用时显式传 model: "hunyuan-image-v3.0"，出图不带水印，但约 11.1 积分/张（贵约一倍）、尺寸上限也小得多；'
-            + '用户抱怨水印时就把这条如实告诉他，并说明上游没有「关水印」的开关——只能换模型；不要承诺能去掉水印，也不要自己替他换。\n'
+            + '但用户这一句只是在问价（「多少钱」「先别画」）就只报、不调。用户要锁定区域金额只有一条路：按 (c) 关掉一个区的生图授权，让下一次只可能走另一个区。'
+            + '旧目录（国内回退）才有第二条路：调用时显式传 model: "hunyuan-image-v3.0"，出图不带水印，但约 11.1 积分/张（贵约一倍）、尺寸上限也小得多；'
+            + '用户抱怨水印时如实告诉他：新目录优先选本身无水印的模型或传 watermark:false（模型提供 footnote 开关时生效），不要承诺能去掉水印，也不要自己替他换。\n'
             + '(c) 走哪个区：只有开启了对应区生图授权（设置 imageToolCn / imageToolGlobal，修改后需重启 ZCode）且已登录的区才参与；两区都开启时固定优先国内版（贵的那一档），只开启国际版时才走国际版；'
             + '本次走哪个区调用前查不到，以返回的 region 为准（cn=国内版、global=国际版），回复里翻译成中文。'
-            + '用户嫌贵或问「能不能走便宜的那个区」，就如实告诉他本插件没有会话内切区的开关——'
-            + '只能在 WorkBuddy 客户端退出国内版登录（或单独保留国际版登录）后重开会话，下一次调用才会走国际版。'
+            + '用户嫌贵或问「能不能走便宜的那个区」，就如实告诉他：要让下一次走国际版，需要先在插件设置关闭国内版生图授权（imageToolCn）并重启 ZCode；'
+            + '单次调用不能切区；改设置之前这一张先别调，等改完再调，否则照样按国内版扣。'
             + '用户问价就按 (b) 的两个数报，不要为了问价去出图；多张且没说同异时先问同异再报总价。'
             + '要拿到真实单价就得真调一次，那就先说清「这一次会真扣一次积分」，用户同意再调。'
             + '报 NOT_LOGGED_IN 时你看不出卡在哪个区，让用户把两个区都查一遍：分别登录了没、对应区的生图授权（imageToolCn / imageToolGlobal）开了没——'
@@ -830,7 +878,7 @@ export function createImageTool(deps, options = {}) {
             + '⑧ 以上全都没命中、也看不出方向 → 1024x1024（默认档），回复里说一句是按默认档出的。'
             + '⑧ 只管尺寸，不给主体发通行证：「随便画一张」没有主体，先按 (a) 问清想画什么，再回来走这一阶。'
             + '改图有输入图时走不到这一阶——「什么都没提」在 ④ 已经派给 auto 了，别把原图裁成方图。\n'
-            + '范围：两条边各 512–2560，宽乘高不超过 4,194,304（这是工具的上限；① 里说「别自己缩」是因为工具会替你缩，⑤ 里那几档本身都在范围内）。'
+            + '范围：旧接口模型两条边各 512–2560、宽乘高不超过 4,194,304；国内 miora 模型按目录能力换算（可能放大到 2048x2048 等合法档，hint 会说明）。'
             + '写超了、或某条边小于 512，都不用你换算：工具会等比缩/放后照常出图，'
             + '并把「按你给的 X 缩放成 WxH」写进 hint，同时回带 requestedSize——'
             + '这句必须转告用户，别把缩过的尺寸说成用户要的。'
@@ -845,9 +893,12 @@ export function createImageTool(deps, options = {}) {
             + '用户点名要某个模型就照他给的 id 填（区域和目录查不到不影响填），填了不存在或没有对应 tag 的 id 会直接报错并列出可用 id——'
             + '别自己编 id。用户说「用上次那个模型」这类指代、没给 id 时，留空按目录第一个，并告诉他这次实际用的是哪个。'
             + '用户说「用便宜的那个」是在说区、不是模型，按 (c) 回答。'
-            + '用户明确说「不要水印」「去掉水印」时才填 hunyuan-image-v3.0（只有国内区有），并当场说明代价：'
+            + '国内区模型列表来自动态能力目录（新任务接口），目录里新上的模型可直接点名，模型能力与尺寸会按目录自动适配。'
+            + '用户明确说「不要水印」「去掉水印」时，优先选目录里本身不带水印的模型（国内区若目录已下发无水印模型就选它）；'
+            + '只有旧接口/旧目录才填 hunyuan-image-v3.0（仅国内区有），并当场说明代价：'
             + '约 11.1 积分/张、最大约 104 万像素（1024x1024 顶格；1024x1536 这类竖版会等比缩成 836x1254，比例不变但更小）；'
-            + '用户没提水印就别主动换，默认那条更便宜、尺寸档位也全。\n'
+            + '用户没提水印就别主动换；默认模型由目录决定（新目录默认可能本身就不带水印），不要假设默认带水印、更便宜或尺寸档位固定。'
+            + '也可显式传 watermark:false / true 表达带水印或去水印要求；模型支持 footnote 开关时工具会换算，没开关会本地报错，不发注定白花的请求。\n'
             + '计费边界分三种说法：返回带 url 又带 credit → 按 credit 说实扣了多少；'
             + '带 url 但没 credit → 按 (b) 的两档估，并说明以账单为准；'
             + '没拿到图、但请求已经发到上游（超时、审核拒绝、上游报错）→ 只能说「这一次没拿到图、可能已扣费」，'
@@ -855,7 +906,7 @@ export function createImageTool(deps, options = {}) {
             + '清单里这些是「请求根本没发到上游」，确定不扣积分，可以改完直接重试：'
             + '宿主把参数挡下来（size 不是「宽x高」也不是 auto、image 空数组、多传了别的字段）、'
             + 'size 写了 auto 但这次没给输入图（文生图）、写了固定像素但比例比 5:1 还细长、'
-            + 'model 不存在、图读不出来或超过 8 MB、没登录。'
+            + 'model 不存在、图读不出来或超过 8 MB、没登录或对应区未开启生图授权。'
             + '判据：本地拒一定带 INVALID_ARGS 或 NOT_LOGGED_IN 这种错误码；抛的不是这两个码、又没拿到图，一律按「可能已扣费」讲。'
             + '重试等于新的一次计费决策：本地拒那种改完直接重试；其余情况重试前按 (b) 重新报价并取得同意。\n'
             + '返回：url（COS 签名 URL，约 24 小时后失效；只有 path 那种情况下 url 是 file:// 本地地址、不过期）、mode（generate 或 edit）、region（cn/global）、'
@@ -880,7 +931,7 @@ export function createImageTool(deps, options = {}) {
                         + '改图要保住原版式就写 auto：工具会量出第一张输入图的宽高、按同比例定画布，不用你猜原图多大。'
                         + '写像素数时只写「数字 + x」（X、× 也收，工具会规整成小写）。用户说的「2K」「4K」「高清」「9:16」这类档位词和比例词都先按'
                         + '工具描述里的表换成像素数，也不要只写一个边长。'
-                        + '上限是两条边各 512–2560、宽乘高不超过 4,194,304（约 419 万，2048x2048 正好顶格）：'
+                        + '旧接口上限是两条边各 512–2560、宽乘高不超过 4,194,304；国内 miora 模型按目录能力换算（可能放大到 2048x2048 等合法档）：'
                         + '写超了不会报错，工具会等比缩/放并在 hint 里说明，用户说的数可以照写。'
                         + '唯一的例外是比例比 5:1 还细长（如 2560x400）：缩不出合法值时会在本地报错、不扣积分。',
                 },
@@ -901,6 +952,12 @@ export function createImageTool(deps, options = {}) {
                     type: 'string',
                     description: '模型 id，可选，一般留空（空字符串也算留空）。只有用户点名要某个模型时才填，'
                         + '填了不存在或没有对应 tag 的 id 会直接报错并列出可用 id，不会盲发。',
+                },
+                watermark: {
+                    type: 'boolean',
+                    description: '水印选项，可选。只在用户明确要求「带水印」或「不要水印」时传：'
+                        + 'false 请求关闭水印（工具按模型能力换算 footnote，模型没有关闭开关时本地报错）；'
+                        + 'true 请求保留/打开水印；省略按模型默认。',
                 },
             },
             required: ['prompt', 'size'],
@@ -959,6 +1016,7 @@ export function createImageTool(deps, options = {}) {
             }
             const sizeSpec = parseSizeSpec(record['size']);
             const requestedModel = strictString(record['model'], 'model');
+            const watermark = strictBoolean(record['watermark'], 'watermark');
             // 模式由「有没有给输入图」唯一决定：不新增 mode 参数，免得出现
             // 「mode=edit 但没图」这种自相矛盾的请求。
             const images = asImageList(record['image']);
@@ -1002,21 +1060,75 @@ export function createImageTool(deps, options = {}) {
                 // 模型必须先定：它的尺寸范围跟着模型走（见 `imageSizeLimitsOf`），
                 // 先算尺寸再选模型会拿 alpha 的 419 万去放行一个 v3.0 发不出去的尺寸。
                 const model = resolveImageModel(models, requestedModel, tag, deps, credential, region);
+                const modelInfo = model.image;
+                if (modelInfo?.api === 'miora') {
+                    if (inputs === undefined && modelInfo.supportsGenerate === false) {
+                        throw inputImageError(`workbuddy image: 模型 ${model.id} 不支持文生图。`);
+                    }
+                    if (inputs !== undefined) {
+                        if (modelInfo.supportsEdit === false) {
+                            throw inputImageError(`workbuddy image: 模型 ${model.id} 不支持改图。`);
+                        }
+                        if (modelInfo.maxReferenceImages !== undefined
+                            && inputs.length > modelInfo.maxReferenceImages) {
+                            throw inputImageError(`workbuddy image: 模型 ${model.id} 最多接受 ${modelInfo.maxReferenceImages} 张参考图，`
+                                + `这次给了 ${inputs.length} 张。请减少参考图或换一个上限更高的模型。`);
+                        }
+                    }
+                    if (modelInfo.promptLengthLimit !== undefined
+                        && [...prompt].length > modelInfo.promptLengthLimit) {
+                        throw inputImageError(`workbuddy image: 模型 ${model.id} 的 prompt 最多 ${modelInfo.promptLengthLimit} 个字符，`
+                            + `这次是 ${[...prompt].length} 个。请精简后再试。`);
+                    }
+                }
+                const footnote = resolveWatermarkFootnote(model, watermark);
                 const limits = imageSizeLimitsOf(model.id);
-                const plan = planImageSize(sizeSpec, inputSize, limits);
-                const size = plan.size;
+                const mioraPlan = modelInfo?.api === 'miora'
+                    ? planMioraImageSize(sizeSpec.kind === 'auto'
+                        ? {
+                            ...(() => {
+                                const dims = requireAutoInput(inputSize);
+                                return { width: dims.width, height: dims.height };
+                            })(),
+                            auto: true,
+                            label: 'auto',
+                        }
+                        : { width: sizeSpec.width, height: sizeSpec.height, label: sizeSpec.normalized }, modelInfo)
+                    : undefined;
+                let size;
+                let planNote;
+                let planRequested;
+                let mioraShape;
+                if (mioraPlan !== undefined) {
+                    size = mioraPlan.size;
+                    planNote = mioraPlan.note;
+                    planRequested = mioraPlan.requested;
+                    mioraShape = mioraPlan.params;
+                }
+                else {
+                    const plan = planImageSize(sizeSpec, inputSize, limits);
+                    size = plan.size;
+                    planNote = plan.note;
+                    planRequested = plan.requested;
+                }
+                const requestExtras = {
+                    ...(modelInfo?.api === undefined ? {} : { api: modelInfo.api }),
+                    ...(mioraShape?.resolution === undefined ? {} : { resolution: mioraShape.resolution }),
+                    ...(mioraShape?.aspectRatio === undefined ? {} : { aspectRatio: mioraShape.aspectRatio }),
+                    ...(footnote === undefined ? {} : { footnote }),
+                };
                 sent = true;
                 // 额度耗尽 / 限流时换池内下一个账号重试（#351）：只重做这真正花钱的
                 // 一步，前面的目录读取与参数准备与账号无关。换号与写池由宿主的
                 // resolveNextCredential 负责；没有它时等价于单次调用。
                 const outcome = await withAccountFailover(credential, async (billingCredential) => {
                     return inputs === undefined
-                        ? deps.generateImage(billingCredential, { model: model.id, prompt, size }, signal)
-                        : deps.editImage(billingCredential, { model: model.id, prompt, size, image: inputs }, signal);
+                        ? deps.generateImage(billingCredential, { model: model.id, prompt, size, ...requestExtras }, signal)
+                        : deps.editImage(billingCredential, { model: model.id, prompt, size, image: inputs, ...requestExtras }, signal);
                 }, deps);
                 const mode = inputs === undefined ? 'generate' : 'edit';
                 const regionLabel = region === 'global' ? '国际版' : '国内版';
-                const dimensionNote = plan.note === undefined ? '' : `${plan.note}。`;
+                const dimensionNote = planNote === undefined ? '' : `${planNote.replace(/。$/u, '')}。`;
                 const inputNote = inputSize === undefined
                     ? ''
                     : `输入图第一张是 ${inputSize.width}x${inputSize.height}（`
@@ -1024,10 +1136,20 @@ export function createImageTool(deps, options = {}) {
                 // 水印这一句必须每次都说，因为它是**用户能感知到**的那件事，而他看不到
                 // 我们凭什么选了这个模型。两种说法都是事实：v3.0 实测无水印；alpha 一族
                 // 的产物右下角固定有「AI生成 WORKBUDD>」，上游没有关掉它的参数。
-                const watermarkNote = isWatermarkFreeImageModel(model.id)
-                    ? '这个模型出图不带 WorkBuddy 水印（代价是单价更高、尺寸上限更小）。'
-                    : '这个模型出的图右下角带「AI生成 WORKBUDD>」水印——上游没有关闭它的参数；'
-                        + '要无水印可在调用时传 model: "hunyuan-image-v3.0"（更贵、尺寸上限更小）。';
+                const watermarkNote = modelInfo?.api === 'miora'
+                    ? modelInfo.supportsWatermark === false
+                        ? '这个模型出图不带 WorkBuddy 水印。'
+                        : watermark === false
+                            ? '已按你的要求请求关闭水印（通过模型支持的 footnote 参数）。'
+                            : watermark === true
+                                ? '已按你的要求保留水印。'
+                                : modelInfo.supportsWatermark === true
+                                    ? '这个模型默认带水印；明确要求去水印时可传 watermark=false（需模型提供 footnote 开关）。'
+                                    : '该模型未声明水印能力，实际以产物为准。'
+                    : isWatermarkFreeImageModel(model.id)
+                        ? '这个模型出图不带 WorkBuddy 水印（代价是单价更高、尺寸上限更小）。'
+                        : '这个模型出的图右下角带「AI生成 WORKBUDD>」水印——上游没有关闭它的参数；'
+                            + '要无水印可在调用时传 model: "hunyuan-image-v3.0"（更贵、尺寸上限更小）。';
                 const value = {
                     mode,
                     region,
@@ -1046,8 +1168,8 @@ export function createImageTool(deps, options = {}) {
                 };
                 // 只有真的动过才回带：用户写的就是 1024x1024 时，多一个 requested 字段反而
                 // 让调用方以为「请求值和实际值不一致」是个常态。
-                if (plan.requested !== undefined && plan.requested !== size) {
-                    value['requestedSize'] = plan.requested;
+                if (planRequested !== undefined && planRequested !== size) {
+                    value['requestedSize'] = planRequested;
                 }
                 if (outcome.url !== undefined) {
                     value['url'] = outcome.url;
@@ -1090,22 +1212,26 @@ function slimImageToolParameters() {
             prompt: {
                 type: 'string',
                 minLength: 1,
-                description: '画面描述；改图时写明哪些保持、哪些修改。',
+                description: '画面描述；改图写明保持与修改。',
             },
             size: {
                 type: 'string',
                 pattern: '^([0-9]+[xX×][0-9]+|auto)$',
-                description: '必填：宽x高 的像素数（如 1024x1536），或 auto（改图保留原比例）。完整换算规则见 skill。',
+                description: '必填：宽x高 或 auto（改图保留原比例）。规则见 skill。',
             },
             image: {
                 type: 'array',
                 items: { type: 'string' },
                 minItems: 1,
-                description: '改图参考图数组，一张也写成 ["/abs/a.png"]；纯文生图省略。',
+                description: '改图参考图数组，如 ["/a.png"]；纯文生图省略。',
             },
             model: {
                 type: 'string',
-                description: '可选模型 id，一般留空。',
+                description: '可选模型 id，通常留空。',
+            },
+            watermark: {
+                type: 'boolean',
+                description: '可选水印开关。',
             },
         },
         required: ['prompt', 'size'],

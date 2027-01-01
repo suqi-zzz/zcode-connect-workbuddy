@@ -258,6 +258,16 @@ export const WORKBUDDY_CLI_LIVE_PATH = '/plugins/dsh-connect-workbuddy/cli-live'
  * or grow the ledger.
  */
 export const WORKBUDDY_LEDGER_PATH = '/plugins/dsh-connect-workbuddy/ledger';
+/**
+ * Query parameter selecting which account ledgers the statistics route reads.
+ *
+ * Only `all` is recognized (`WORKBUDDY_LEDGER_SCOPE_ALL`): it aggregates every
+ * local account ledger of the requested region. Any other or absent value keeps
+ * the per-account behavior driven by `WORKBUDDY_POOL_ACCOUNT_PARAM`.
+ */
+export const WORKBUDDY_LEDGER_SCOPE_PARAM = 'scope';
+/** The scope value that aggregates every local account ledger of a region. */
+export const WORKBUDDY_LEDGER_SCOPE_ALL = 'all';
 /** Read the transfer action off a request URL; unknown/absent means undefined. */
 export function transferActionOf(url) {
     const at = url.indexOf('?');
@@ -454,7 +464,7 @@ const REGION_MAP_FOREIGN_KEYS = new Set([
     // The section's own fields.
     'authFile', 'accountId', 'accounts', 'regions', 'cliBridge',
     // One region slot's fields.
-    'enabled', 'showCreditsInMainUi', 'creditPosition', 'lastCatalog',
+    'enabled', 'showCreditsInMainUi', 'compactComposer', 'creditPosition', 'lastCatalog',
     'enabledModelIds', 'imageModelIds', 'imageToolEnabled', 'preferredImageModel', 'offModelIds',
     'contextBudgets', 'defaultThinkingEfforts', 'pool',
 ]);
@@ -507,6 +517,8 @@ function slotConfigWeight(slot) {
     if (slot['enabled'] === false)
         weight += 1;
     if (slot['showCreditsInMainUi'] === false)
+        weight += 1;
+    if (slot['compactComposer'] === true)
         weight += 1;
     if (slot['imageToolEnabled'] === true)
         weight += 1;
@@ -802,6 +814,16 @@ export function regionCreditsShownOf(value, region) {
     return regionSlotOf(value, region)['showCreditsInMainUi'] !== false;
 }
 /**
+ * Whether this region uses the host's original compact composer (issue #577).
+ *
+ * OPT-IN, unlike {@link regionCreditsShownOf}: only an explicit `true` hides
+ * the plugin's composer decorations. An older profile, an absent region, or a
+ * malformed value therefore keeps the enhanced UI exactly as it was.
+ */
+export function regionCompactComposerOf(value, region) {
+    return regionSlotOf(value, region)['compactComposer'] === true;
+}
+/**
  * Whether the model may call the image-generation tool in one region.
  *
  * OPT-IN, unlike every other switch in this file: absent reads as `false`. The
@@ -928,6 +950,13 @@ export function nextRegionCreditsShown(value, region, shown) {
     return nextRegionSlots(regionsMapOf(value), region, {
         ...regionSlotOf(value, region),
         showCreditsInMainUi: shown,
+    });
+}
+/** Build the next region map for the original-composer preference. */
+export function nextRegionCompactComposer(value, region, compact) {
+    return nextRegionSlots(regionsMapOf(value), region, {
+        ...regionSlotOf(value, region),
+        compactComposer: compact,
     });
 }
 /**

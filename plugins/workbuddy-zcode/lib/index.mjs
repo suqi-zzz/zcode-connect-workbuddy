@@ -36,7 +36,7 @@ import { describeSettings, getSetting } from './settings.mjs'
 import { accountRowUsable } from './account-runtime.mjs'
 import { accountAliases } from '../engine/account-alias-store.js'
 
-const VERSION = '1.7.8'
+const VERSION = '1.7.9'
 const SERVER_NAME = 'workbuddy-zcode'
 // ZCode 的 ui.surfaces 校验要求 resourceUri 必须以 ui:// 开头（否则整条 surface 被丢弃）。
 const STATUS_RESOURCE_URI = 'ui://workbuddy/status'

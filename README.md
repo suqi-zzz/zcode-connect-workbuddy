@@ -93,7 +93,7 @@ node scripts/mcp-smoke.mjs
 | 联网搜索 | `workbuddy_web_search` 使用 WorkBuddy 登录态检索，输出摘要与来源链接 | [联网搜索](docs/README/03-联网搜索.md) |
 | 后台任务 | 到期前自动续期、自动签到（国内版）、自动兑换成长奖励/点亮活跃、定时刷新模型目录 | [功能特性](docs/README/02-功能特性.md) |
 | CLI 路线 | `workbuddy_codebuddy_ask` 工具 + `/wb-codebuddy` 命令，调用本机 CodeBuddy CLI，默认关闭 | [CLI 路线](docs/README/10-CLI路线.md) |
-| 配置体系 | 67 项设置：面板「设置」页、`workbuddy_settings` 工具、`settings.json`、manifest `userConfig` 表单与环境变量 | [设置说明](docs/README/06-设置说明.md) |
+| 配置体系 | 69 项设置：面板「设置」页、`workbuddy_settings` 工具、`settings.json`、manifest `userConfig` 表单与环境变量 | [设置说明](docs/README/06-设置说明.md) |
 | 命令行诊断 | `npm run doctor` / `status` / `logout`，协议自检与配置校验脚本 | [命令行](docs/README/11-命令行.md) |
 
 更多能力（模型可用性测试、测速、繁忙度、福利领取、设备身份、逐模型覆盖、CodeBuddy CLI 等）见[工具一览](docs/README/17-工具一览.md)与[功能特性](docs/README/02-功能特性.md)。
@@ -115,7 +115,7 @@ node scripts/mcp-smoke.mjs
 - [功能特性](docs/README/02-功能特性.md) — 全部能力的完整说明
 - [工作原理](docs/README/04-工作原理.md) — 双区隔离、shim 守护进程、兼容代理与 provider 写入
 - [账号池](docs/README/05-账号池.md) — 选号顺序、积分安全线、失败换号与批量动作
-- [设置说明](docs/README/06-设置说明.md) — 67 项设置、userConfig 映射与优先级
+- [设置说明](docs/README/06-设置说明.md) — 69 项设置、userConfig 映射与优先级
 - [工具一览](docs/README/17-工具一览.md) — 全部 MCP 工具的参数、用途与积分消耗
 - [联网搜索](docs/README/03-联网搜索.md) — 搜索工具、综述模式与边界
 

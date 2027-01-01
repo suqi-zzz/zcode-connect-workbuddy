@@ -52,6 +52,7 @@ export function regionPoolPreferences(region) {
     orderAccountIds: parseIdListSetting(getSetting(`poolOrder${suffix}`)),
     probeModel: getSetting(`probeModel${suffix}`),
     creditFloor: creditFloorFor(),
+    expiringSoonDays: Number(getSetting(`expiringSoonDays${suffix}`)) || 0,
   }
 }
 
@@ -141,7 +142,7 @@ export async function rankPoolAccounts(runtime, {
   }
   const members = await buildPoolMembers(runtime.region, rows)
   const incumbent = rows.find(row => row.selected === true)?.id
-  const ranked = rankPool(members, nowMs, prefs.orderAccountIds, incumbent, prefs.creditFloor)
+  const ranked = rankPool(members, nowMs, prefs.orderAccountIds, incumbent, prefs.creditFloor, prefs.expiringSoonDays)
   const excluded = new Set(excludeAccountIds)
   return ranked
     .filter(entry =>
@@ -207,7 +208,7 @@ export async function preparePoolRotation(runtime, { store, client } = {}) {
   const prefs = regionPoolPreferences(region)
   const members = await buildPoolMembers(region, rows)
   const incumbent = rows.find(row => row.selected === true)?.id
-  const ranked = rankPool(members, nowMs, prefs.orderAccountIds, incumbent, prefs.creditFloor)
+  const ranked = rankPool(members, nowMs, prefs.orderAccountIds, incumbent, prefs.creditFloor, prefs.expiringSoonDays)
   const winner = ranked.find(entry => entry.excludedBy === undefined)?.account.id
   try { store.setRotatedAccount(winner) } catch { /* ignore */ }
   const previous = runtime.rotatedId

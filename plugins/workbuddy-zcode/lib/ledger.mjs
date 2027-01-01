@@ -10,8 +10,8 @@
 import { createHash } from 'node:crypto'
 
 import { workbuddyAccountId } from '../engine/auth.js'
-import { writeLedgerDay, localDay, readLedger } from '../engine/ledger-store.js'
-import { buildRows, summarize } from '../engine/ledger-stats.js'
+import { writeLedgerDay, localDay, readLedger, readRegionLedgers } from '../engine/ledger-store.js'
+import { buildRows, summarize, aggregateLedgers } from '../engine/ledger-stats.js'
 import { getSetting } from './settings.mjs'
 
 function round2(value) {
@@ -97,13 +97,24 @@ export async function recordLedgerReading(region, accountId, credits, checkin) {
   }
 }
 
-/** 读取某账号的账本统计（纯本地读，不请求上游、不写盘）。 */
-export async function ledgerStatsFor(region, accountId) {
+/** 读取某账号或全区全部账号的账本统计（纯本地读，不请求上游、不写盘）。 */
+export async function ledgerStatsFor(region, accountId, scope = 'account') {
   const enabled = creditLedgerEnabled(region)
-  if (!enabled || typeof accountId !== 'string' || accountId === '') {
-    return { enabled, region, accountId: accountId || '', days: [], rows: [], summary: summarize([]) }
+  if (!enabled) {
+    return { enabled, region, scope, accountId: accountId || '', accountCount: 0, days: [], rows: [], summary: summarize([]), expiries: [] }
+  }
+  if (scope === 'all') {
+    const ledgers = await readRegionLedgers(region)
+    const agg = aggregateLedgers(ledgers)
+    return {
+      enabled, region, scope: 'all', accountId: '', accountCount: ledgers.length,
+      days: [], rows: agg.rows, summary: agg.summary, expiries: agg.expiries,
+    }
+  }
+  if (typeof accountId !== 'string' || accountId === '') {
+    return { enabled, region, scope: 'account', accountId: '', accountCount: 0, days: [], rows: [], summary: summarize([]), expiries: [] }
   }
   const days = await readLedger(region, accountId)
   const rows = buildRows(days)
-  return { enabled, region, accountId, days, rows, summary: summarize(rows) }
+  return { enabled, region, scope: 'account', accountId, accountCount: days.length > 0 ? 1 : 0, days, rows, summary: summarize(rows), expiries: [] }
 }

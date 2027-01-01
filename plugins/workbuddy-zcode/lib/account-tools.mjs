@@ -530,12 +530,13 @@ export function accountTools(engines, options = {}) {
   tools.push({
     name: 'workbuddy_ledger',
     title: 'WorkBuddy 积分账本',
-    description: '读取某区某个本机账号的本地积分账本统计（每日获取/消耗/过期/余额，最多保留 60 天）。纯本地只读，不发上游请求、不写盘；需在设置里开启对应区的积分账本。',
+    description: '读取某区本地积分账本统计（每日获取/消耗/过期/余额，最多保留 60 天）。scope=all（默认）汇总本区全部账号账本；scope=account 只看当前选中账号。纯本地只读，不发上游请求、不写盘；需在设置里开启对应区的积分账本。',
     inputSchema: {
       type: 'object',
       properties: {
         region: { type: 'string', enum: ['cn', 'global'] },
-        accountId: { type: 'string', description: '可选账号 ID；不传取当前选中/默认账号' },
+        scope: { type: 'string', enum: ['all', 'account'], description: 'all=汇总本区全部账号（默认）；account=当前选中/指定账号' },
+        accountId: { type: 'string', description: '可选账号 ID（scope=account 时生效）；不传取当前选中/默认账号' },
       },
       additionalProperties: false,
     },
@@ -543,14 +544,15 @@ export function accountTools(engines, options = {}) {
       const region = regionOf(args)
       const engine = engines[region]
       if (!engine) throw new Error(`${regionSpec(region).label}引擎未装载`)
+      const scope = args?.scope === 'account' ? 'account' : 'all'
       let accountId = typeof args?.accountId === 'string' ? args.accountId.trim() : ''
-      if (accountId === '') {
+      if (scope === 'account' && accountId === '') {
         const rows = await listEngineAccounts(engine, region)
         const selected = rows.find(row => row.selected === true)
           || rows.find(row => row.id === selectedAccountFor(region))
         accountId = selected?.id || selectedAccountFor(region) || ''
       }
-      const answer = await ledgerStatsFor(region, accountId)
+      const answer = await ledgerStatsFor(region, accountId, scope)
       return JSON.stringify(answer, null, 2)
     },
   })

@@ -20,7 +20,7 @@ import {
   emptyAutoCheckinState,
   foldAttempt,
   isDue,
-  localDayKey,
+  dayKeyFor,
   pendingTargets,
 } from '../engine/auto-checkin.js'
 import { readAutoCheckinState, writeAutoCheckinState } from '../engine/auto-checkin-store.js'
@@ -161,7 +161,7 @@ export async function runAutoTick(engine, region, state, logger, options = {}) {
   const store = regionStore(engine, region)
   if (!store) return
   const now = Date.now()
-  const today = localDayKey(now)
+  const today = dayKeyFor(region, now)
 
   // 1) 凭据到期前续期：受每区 earlyRefresh 开关控制，覆盖本区全部账号。
   if (earlyRefreshFor(region) && now - state.lastCredentialAt >= CREDENTIAL_REFRESH_INTERVAL_MS) {

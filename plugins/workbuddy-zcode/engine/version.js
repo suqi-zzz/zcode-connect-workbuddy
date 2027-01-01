@@ -11,4 +11,4 @@
 export const WORKBUDDY_CONNECT_VERSION = typeof __DSH_WORKBUDDY_VERSION__ === 'string' && __DSH_WORKBUDDY_VERSION__ !== ''
     ? __DSH_WORKBUDDY_VERSION__
     // ZCode 移植版未走上游 tsdown 构建（无 build-time define），这里显式标注所同步的上游版本。
-    : '5.43.10';
+    : '5.43.13';

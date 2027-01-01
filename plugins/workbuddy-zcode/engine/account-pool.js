@@ -263,10 +263,11 @@ function recoversAtOf(probe, excludedBy, fallbackMs = POOL_UNKNOWN_COOLDOWN_MS) 
  *
  * 1. **Usability.** Only accounts that can be billed right now are candidates;
  *    they always outrank every excluded one.
- * 2. **Credits at risk first.** Points that lapse within 72 hours are worth
- *    exactly zero afterward. In automatic mode this includes personal monthly
- *    allowance left in the current cycle (issue #344): the points lapse at
- *    reset even though the package itself renews.
+ * 2. **Credits at risk first.** Points that lapse within the expiring-soon
+ *    window (72 hours by default; a region's `pool.expiringSoonDays` overrides
+ *    it) are worth exactly zero afterward. In automatic mode this includes
+ *    personal monthly allowance left in the current cycle (issue #344): the
+ *    points lapse at reset even though the package itself renews.
  * 3. **User's manual order.** A matching `orderAccountIds` entry pins the pool
  *    to manual mode. Its existing one-off expiry guard still outranks the
  *    user's order (issue #70); monthly resets do not change manual ranking.
@@ -355,7 +356,9 @@ export function creditFloorExclusion(member, creditFloor) {
         return undefined;
     return member.credits.total < creditFloor ? 'below-credit-floor' : undefined;
 }
-export function rankPool(members, nowMs, orderAccountIds, incumbentAccountId, creditFloor = 0) {
+export function rankPool(members, nowMs, orderAccountIds, incumbentAccountId, creditFloor = 0, 
+/** Days ahead an expiry counts as at risk. 0 disables the preference. */
+expiringSoonDays = 3) {
     // The user's manual order, as a position lookup so missing ids (and accounts
     // never listed) map consistently to "sorted last". Position 0 is "first".
     // Duplicate ids keep the FIRST occurrence's position — hand lists often have
@@ -393,7 +396,7 @@ export function rankPool(members, nowMs, orderAccountIds, incumbentAccountId, cr
             // without the flag, and an enterprise account whose quota reset inside
             // the window was announced as "500 credits lost" on a row the ranking
             // deliberately would not promote. One flag, one place.
-            const monthly = monthlyAtRiskOf(member.credits?.packages, nowMs, member.account.enterprise === true);
+            const monthly = monthlyAtRiskOf(member.credits?.packages, nowMs, member.account.enterprise === true, expiringSoonDays * 86_400_000);
             atRiskAmount += monthly.amount;
             if (monthly.earliestMs !== undefined) {
                 firstDeadline = Math.min(firstDeadline, monthly.earliestMs);
@@ -560,8 +563,8 @@ export function effectiveMembersOf(orderedIds, listedIds) {
  * between two accounts whose deadlines tie — see the ranking doc and issue
  * #347. Omitted, the ranking behaves exactly as it did before.
  */
-export function pickAccount(members, nowMs, orderAccountIds, incumbentAccountId, creditFloor = 0) {
-    return rankPool(members, nowMs, orderAccountIds, incumbentAccountId, creditFloor)
+export function pickAccount(members, nowMs, orderAccountIds, incumbentAccountId, creditFloor = 0, expiringSoonDays = 3) {
+    return rankPool(members, nowMs, orderAccountIds, incumbentAccountId, creditFloor, expiringSoonDays)
         .find(row => row.excludedBy === undefined)?.account;
 }
 /**
